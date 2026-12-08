@@ -56,7 +56,7 @@ func singboxDefaultInbounds() []any {
 func singboxNodeOutbounds(snapshot subscriptionSnapshot, server string) ([]any, []string) {
 	outbounds := make([]any, 0)
 	tags := make([]string, 0)
-	usedTags := map[string]int{}
+	usedTags := map[string]int{"direct": 1, "PROXY": 1}
 	now := time.Now().UnixMilli()
 	for _, item := range snapshot.Clients {
 		if inboundDepleted(item.Inbound, now) || clientDepleted(item.Client, now) {
@@ -70,12 +70,8 @@ func singboxNodeOutbounds(snapshot subscriptionSnapshot, server string) ([]any, 
 		if outbound == nil {
 			continue
 		}
-		tag, _ := outbound["tag"].(string)
-		usedTags[tag]++
-		if usedTags[tag] > 1 {
-			tag = fmt.Sprintf("%s %d", tag, usedTags[tag])
-			outbound["tag"] = tag
-		}
+		tag := uniqueSubscriptionName(outbound["tag"].(string), usedTags)
+		outbound["tag"] = tag
 		outbounds = append(outbounds, outbound)
 		tags = append(tags, tag)
 	}
@@ -94,7 +90,7 @@ func singboxOutbound(inbound Inbound, client Client, server string) map[string]a
 	if inbound.XHTTP.Enabled || inbound.Mekya.Enabled || inbound.MKCP.Enabled {
 		return nil
 	}
-	out := map[string]any{"tag": subscriptionNodeName(inbound, client), "server": server, "server_port": inbound.Port}
+	out := map[string]any{"tag": subscriptionNodeName(inbound), "server": server, "server_port": inbound.Port}
 	switch inbound.Type {
 	case "shadowsocks":
 		out["type"] = "shadowsocks"

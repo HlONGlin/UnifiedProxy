@@ -142,7 +142,7 @@
   }
   let polling=false;
   setInterval(async()=>{
-    if(polling||role!=='control'||!section.classList.contains('active'))return;
+    if(polling||role!=='control'||document.hidden||!section.classList.contains('active'))return;
     polling=true;
     try{fleet=await request('');workspace?.update(fleet);}
     catch(error){output(error.message,true);}

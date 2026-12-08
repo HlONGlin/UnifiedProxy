@@ -173,6 +173,7 @@ func (f *fleetConsole) editor(id string) (*App, error) {
 		if err := json.Unmarshal(n.Desired.Model, &m.state); err != nil {
 			return nil, err
 		}
+		clearSubscriptionPolicy(&m.state)
 		for i := range m.state.Inbounds {
 			in := &m.state.Inbounds[i]
 			for _, c := range n.Desired.Certificates {
@@ -258,21 +259,16 @@ func (f *fleetConsole) publish(id string, app *App, sidecars []fleet.Sidecar) (*
 		in.PrivateKey = "__FLEET_CERT_DIR__/" + name + ".key"
 		in.CertificateMode = "file"
 	}
-	// Wire YAML is a stable policy projection. Local clocks enforce expiry.
-	yaml, err := renderStateConfigAt(state, 0)
-	if err != nil {
-		return nil, err
-	}
-	model, err := json.Marshal(state)
-	if err != nil {
-		return nil, err
-	}
 	if sidecars == nil {
 		if n := f.store.Node(id); n != nil && n.Desired != nil {
 			sidecars = n.Desired.Sidecars
 		}
 	}
-	return f.store.SetDesired(id, fleet.DesiredState{MihomoYAML: string(yaml), Model: model, Certificates: certificates, Sidecars: sidecars})
+	plans, err := loadSubscriptionPlans(f.dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return f.publishWithSubscriptionPlans(id, state, certificates, sidecars, plans, time.Now())
 }
 
 type captureResponse struct {
@@ -629,6 +625,8 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 		a.handleFleetBatch(w, r)
 	case "import/merit":
 		a.handleMeritImport(w, r)
+	case "plans":
+		a.handleSubscriptionPlans(w, r)
 	case "subscriptions":
 		if r.Method != "GET" {
 			writeJSON(w, 405, apiResponse{})
@@ -647,6 +645,18 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 		respond(tokens, nil)
 	default:
 		parts := strings.Split(path, "/")
+		if len(parts) >= 2 && parts[0] == "plans" {
+			action := ""
+			if len(parts) == 3 {
+				action = parts[2]
+			}
+			if len(parts) > 3 {
+				http.NotFound(w, r)
+				return
+			}
+			a.handleSubscriptionPlan(w, r, parts[1], action)
+			return
+		}
 		if len(parts) < 2 || parts[0] != "nodes" {
 			http.NotFound(w, r)
 			return
@@ -755,6 +765,7 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 				respond(nil, err)
 				return
 			}
+			state.SubscriptionPolicy = nil
 			for _, in := range state.Inbounds {
 				if err := validateInbound(in); err != nil {
 					respond(nil, err)

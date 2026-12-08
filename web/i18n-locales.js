@@ -164,7 +164,7 @@
       "settings.secDateTime": "日期與時間",
       "settings.secMihomoCore": "Mihomo 核心",
       "settings.secAdminCreds": "管理員憑據",
-      "settings.remarkModel": "備註模型與分隔符",
+      "settings.remarkModel": "分享連結備註",
       "settings.sampleRemark": "備註示例：",
       "settings.listenIp": "監聽 IP",
       "settings.descListenIp": "面板的監聽 IP 地址。（留空表示監聽所有 IP）",
@@ -917,7 +917,7 @@
       "cs.statusFailed": "失敗",
       "cs.pollErrorSuffix": "；關閉視窗不會取消已提交的拉取任務。",
       "cs.jobQueryFailed": "任務查詢失敗",
-      "cs.busyPulling": "當前正在拉取，完成後再清除快取",
+      "cs.busyPulling": "當前正在拉取，完成後再清除快取"
     },
     "tr": {
       "appearance.title": "Görünüm",
@@ -1081,7 +1081,7 @@
       "settings.secDateTime": "Tarih ve Zaman",
       "settings.secMihomoCore": "Mihomo Core Core",
       "settings.secAdminCreds": "Admin kimlik doğrulamaları",
-      "settings.remarkModel": "Remark Model & Ayrılık Karakter",
+      "settings.remarkModel": "Paylaşım bağlantısı açıklaması",
       "settings.sampleRemark": "Örnek Remark:",
       "settings.listenIp": "Dinle IP",
       "settings.descListenIp": "Web paneli için IP adresi. (tüm IP'leri dinlemek için boş bırakın)",
@@ -1834,7 +1834,7 @@
       "cs.statusFailed": "Başarısızlık",
       "cs.pollErrorSuffix": "Bu pencereyi kapatan çekme işini iptal etmez.",
       "cs.jobQueryFailed": "İş sorgusu başarısız oldu",
-      "cs.busyPulling": "Bir çekme çalışır - bittiği bir kez önbellek",
+      "cs.busyPulling": "Bir çekme çalışır - bittiği bir kez önbellek"
     },
     "ru": {
       "appearance.title": "Внешний вид",
@@ -1993,7 +1993,7 @@
       "settings.secDateTime": "Дата и время",
       "settings.secMihomoCore": "Mihomo основной",
       "settings.secAdminCreds": "Административные полномочия",
-      "settings.remarkModel": "Характеристика модели и разделения",
+      "settings.remarkModel": "Примечание к ссылке",
       "settings.sampleRemark": "Замечание по выборке:",
       "settings.listenIp": "Слушайте IP",
       "settings.descListenIp": "IP-адрес веб-панели (оставьте пустой для прослушивания на всех IP-адресах)",
@@ -2751,7 +2751,7 @@
       "mihomo.snellVersion": "Версия",
       "mihomo.snellReuse": "Повторное использование соединения (v4/v5)",
       "mihomo.snellObfsMode": "Режим обфускации",
-      "mihomo.snellObfsHost": "Хост обфускации",
+      "mihomo.snellObfsHost": "Хост обфускации"
     },
     "fa": {
       "appearance.title": "ظاهر و پوسته",
@@ -2910,7 +2910,7 @@
       "settings.secDateTime": "تاریخ و زمان",
       "settings.secMihomoCore": "Mihomo Core",
       "settings.secAdminCreds": "اعتبار های مدیریتی",
-      "settings.remarkModel": "ویژگی های Remark Model & Jedi",
+      "settings.remarkModel": "یادداشت پیوند اشتراک‌گذاری",
       "settings.sampleRemark": "برچسب های برچسب:",
       "settings.listenIp": "IP گوش کنید",
       "settings.descListenIp": "آدرس IP برای پنل وب (برای گوش دادن به تمام IP ها)",
@@ -3668,7 +3668,7 @@
       "mihomo.snellVersion": "نسخه",
       "mihomo.snellReuse": "استفاده مجدد از اتصال (v4/v5)",
       "mihomo.snellObfsMode": "حالت مبهم‌سازی",
-      "mihomo.snellObfsHost": "میزبان مبهم‌سازی",
+      "mihomo.snellObfsHost": "میزبان مبهم‌سازی"
     },
     "vi": {
       "appearance.title": "Giao diện",
@@ -3827,7 +3827,7 @@
       "settings.secDateTime": "Ngày và Giờ",
       "settings.secMihomoCore": "Mihomo lõi",
       "settings.secAdminCreds": "Giấy ủy quyền quản trị",
-      "settings.remarkModel": "Ký tự & phân cách mô hình lại dấu nhớ",
+      "settings.remarkModel": "Ghi chú liên kết chia sẻ",
       "settings.sampleRemark": "Dấu nhớ mẫu:",
       "settings.listenIp": "Nghe IP",
       "settings.descListenIp": "Địa chỉ IP cho bảng Mạng. (để trống để nghe mọi IP)",
@@ -4585,7 +4585,7 @@
       "mihomo.snellVersion": "Phiên bản",
       "mihomo.snellReuse": "Tái sử dụng kết nối (v4/v5)",
       "mihomo.snellObfsMode": "Chế độ làm rối",
-      "mihomo.snellObfsHost": "Máy chủ làm rối",
+      "mihomo.snellObfsHost": "Máy chủ làm rối"
     },
     "es": {
       "appearance.title": "Apariencia",
@@ -4744,7 +4744,7 @@
       "settings.secDateTime": "Fecha y hora",
       "settings.secMihomoCore": "Mihomo B.",
       "settings.secAdminCreds": "Crídulas de administrador",
-      "settings.remarkModel": "Modelo de observación &quot; Separación &quot;",
+      "settings.remarkModel": "Nota del enlace para compartir",
       "settings.sampleRemark": "Muestra de observación:",
       "settings.listenIp": "Escucha IP",
       "settings.descListenIp": "La dirección IP para el panel web. (salvar en blanco para escuchar en todos los IPs)",
@@ -5502,7 +5502,7 @@
       "mihomo.snellVersion": "Versión",
       "mihomo.snellReuse": "Reutilización de conexión (v4/v5)",
       "mihomo.snellObfsMode": "Modo de ofuscación",
-      "mihomo.snellObfsHost": "Host de ofuscación",
+      "mihomo.snellObfsHost": "Host de ofuscación"
     },
     "ja": {
       "appearance.title": "外観とテーマ",
@@ -5666,7 +5666,7 @@
       "settings.secDateTime": "日付と時刻",
       "settings.secMihomoCore": "ミホモコア",
       "settings.secAdminCreds": "管理者の資格情報",
-      "settings.remarkModel": "備考 型式と区切り文字",
+      "settings.remarkModel": "共有リンクの備考",
       "settings.sampleRemark": "コメントの例:",
       "settings.listenIp": "リッスンIP",
       "settings.descListenIp": "Web パネルの IP アドレス。 (すべての IP をリッスンするには空白のままにします)",
@@ -6583,7 +6583,7 @@
       "settings.secDateTime": "Дата і час",
       "settings.secMihomoCore": "Ядро Міхомо",
       "settings.secAdminCreds": "Облікові дані адміністратора",
-      "settings.remarkModel": "Модель зауваження та роздільний символ",
+      "settings.remarkModel": "Примітка до посилання",
       "settings.sampleRemark": "Зразок зауваження:",
       "settings.listenIp": "Слухайте IP",
       "settings.descListenIp": "IP-адреса веб-панелі. (залиште порожнім, щоб слухати всі IP-адреси)",
@@ -7500,7 +7500,7 @@
       "settings.secDateTime": "Data e hora",
       "settings.secMihomoCore": "Núcleo Mihomo",
       "settings.secAdminCreds": "Credenciais de administrador",
-      "settings.remarkModel": "Modelo de observação e caractere de separação",
+      "settings.remarkModel": "Nota do link de compartilhamento",
       "settings.sampleRemark": "Observação de amostra:",
       "settings.listenIp": "Ouvir IP",
       "settings.descListenIp": "O endereço IP do painel da web. (deixe em branco para ouvir em todos os IPs)",

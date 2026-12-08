@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -18,6 +19,9 @@ import (
 
 func TestCoreControlManualStopSurvivesPolicyAndServiceRestart(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "core")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	if out, err := exec.Command("go", "build", "-o", bin, "./internal/app/testdata/fleetcore").CombinedOutput(); err != nil {
 		t.Fatalf("build fixture: %v %s", err, out)
 	}

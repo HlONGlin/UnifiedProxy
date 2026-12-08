@@ -1,5 +1,5 @@
 """Check the first visible workspace frame using the real control server."""
-import argparse, socket, subprocess, tempfile, time
+import argparse, re, socket, subprocess, tempfile, time
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix='language-', dir='/workspace/dist') as t
             def slow_script(route):
                 time.sleep(.7)
                 route.continue_()
-            page.route('**/static/xray-import.js', slow_script)
+            page.route(re.compile(r'/static/xray-import[.]js(?:[?].*)?$'), slow_script)
             for language, label in (('zh-CN','入站列表'), ('en','Inbounds'), ('zh-TW','入站')):
                 api('api/language', {'language':language})
                 page.goto(base)
@@ -84,11 +84,12 @@ with tempfile.TemporaryDirectory(prefix='language-', dir='/workspace/dist') as t
                     check(language+' / '+card['name']+': node refresh does not change language', page.evaluate('upGetLang()')==language)
             check('No browser exceptions during normal workspace use', not errors)
             # Failed translation downloads must release the loading gate.
-            page.route('**/static/i18n.js', lambda route: route.abort())
+            i18n_script = re.compile(r'/static/i18n[.]js(?:[?].*)?$')
+            page.route(i18n_script, lambda route: route.abort())
             page.goto(base)
             expect(page.locator('html')).not_to_have_attribute('data-i18n-pending', '', timeout=7000)
             check('Translation failure releases the loading screen', page.locator('#view-fleet').is_visible())
-            page.unroute('**/static/i18n.js')
+            page.unroute(i18n_script)
             errors.clear()
             # The live language must also work when storage writes are denied.
             page.goto(base+'nodes/'+cards[0]['id']+'/')

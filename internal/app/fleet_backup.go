@@ -29,7 +29,7 @@ type fleetBackup struct {
 	Drafts    map[string]State           `json:"drafts,omitempty"`
 }
 
-var fleetBackupFiles = []string{"sub-templates.json", "multi-control.json", "client-devices.json", "cross-panel-subscriptions.json", fleetCertificateFile}
+var fleetBackupFiles = []string{"sub-templates.json", "multi-control.json", "client-devices.json", "cross-panel-subscriptions.json", subscriptionPlanFile, fleetCertificateFile}
 
 func (a *App) exportFleetBackup() ([]byte, error) {
 	f := a.fleet

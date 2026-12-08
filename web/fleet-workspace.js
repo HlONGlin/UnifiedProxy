@@ -61,7 +61,7 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
   function stateText(node) {return ({online:t('online'),offline:t('offline'),pending:tr('待接入','Awaiting connection'),revoked:tr('已吊销','Revoked')})[state(node)];}
   function bytes(value) {let n=Number(value)||0,i=0;while(n>=1024&&i<4){n/=1024;i++;}return `${n.toLocaleString(undefined,{maximumFractionDigits:i?1:0})} ${['B','KB','MB','GB','TB'][i]}`;}
   function traffic(node) {let up=0,down=0,legacy=0;for(const [key,v] of Object.entries(node.status?.traffic||{}))if(!key.includes(':')){up+=v.up||0;down+=v.down||0;legacy+=v.legacyCombined||0;}return {up,down,legacy};}
-  function formatTime(value) {const date=new Date(value);return !value||value.startsWith('0001-')||!Number.isFinite(+date)?tr('尚未连接','Never connected'):date.toLocaleString(window.upGetLang?.()||'zh-CN');}
+  function formatTime(value) {const date=new Date(value);return !value||String(value).startsWith('0001-')||!Number.isFinite(+date)?tr('尚未连接','Never connected'):date.toLocaleString(window.upGetLang?.()||'zh-CN');}
   function syncText(node) {const desired=node.desiredRevision||0,applied=node.status?.revision||0;
     if(node.revoked)return tr('接入权限已撤销，节点会清空数据和已下载程序','Access revoked; the node clears its data and downloaded programs');if(node.status?.error)return tr('配置应用失败，请检查任务记录','Apply failed; check task history');
     if(!desired)return tr('尚未发布配置','No configuration published');
@@ -139,11 +139,11 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     const actions=el('div',undefined,heading,{className:'fleet-toolbar'});button(t('refresh'),actions,load);button(tr('＋ 添加子服务器','＋ Add child server'),actions,addServer,true);
     const feedback=el('div',undefined,root,{id:'fleet-feedback',className:'fleet-feedback',hidden:true,role:'status'});feedback.setAttribute('aria-live','polite');if(notice)output(notice.data,notice.error);
     const tabs=el('nav',undefined,root,{className:'fleet-tabs','aria-label':tr('舰队工作区','Fleet workspace')});
-    for(const [key,label] of [['certificates',tr('证书管理','Certificates')],['nodes',tr('子服务器','Servers')],['tasks',tr('任务记录','Task history')],['subscriptions',t('subscriptions')],['backup',tr('备份与迁移','Backup & migration')],['maintenance',tr('主机维护','Host maintenance')],['advanced',tr('高级配置','Advanced')]]) {
+    for(const [key,label] of [['certificates',tr('证书管理','Certificates')],['nodes',tr('子服务器','Servers')],['plans',tr('订阅设计','Subscription plans')],['tasks',tr('任务记录','Task history')],['subscriptions',t('subscriptions')],['backup',tr('备份与迁移','Backup & migration')],['maintenance',tr('主机维护','Host maintenance')],['advanced',tr('高级配置','Advanced')]]) {
       const b=button(label,tabs,()=>go(key));b.dataset.fleetTab=key;if(key===ui.tab)b.setAttribute('aria-current','page');
     }
     const content=el('div',undefined,root,{id:'fleet-content'});
-    ({nodes:renderNodes,certificates:renderCertificates,tasks:renderTasks,subscriptions:renderSubscriptions,backup:renderBackup,maintenance:renderMaintenance,advanced:renderAdvanced})[ui.tab](content);
+    ({nodes:renderNodes,certificates:renderCertificates,plans:renderPlans,tasks:renderTasks,subscriptions:renderSubscriptions,backup:renderBackup,maintenance:renderMaintenance,advanced:renderAdvanced})[ui.tab](content);
   }
   function renderNodes(content) {
     const stats=el('div',undefined,content,{className:'fleet-stats'});
@@ -257,6 +257,127 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
       const status=task.result?.status||task.status;el('span',({pending:tr('排队中','Queued'),queued:tr('排队中','Queued'),leased:tr('执行中','Running'),running:tr('执行中','Running'),succeeded:tr('已完成','Completed'),success:tr('已完成','Completed'),done:tr('已完成','Completed'),failed:tr('失败','Failed'),expired:tr('已过期','Expired'),unsupported:tr('节点不支持','Unsupported'),superseded:tr('已被新配置替代','Superseded'),cancelled:tr('已取消','Cancelled')})[status]||status,head,{className:'fleet-task-status'});el('time',formatTime(task.createdAt),head);
       if(task.result?.error)el('p',task.result.error,box,{className:'fleet-error'});el('pre',JSON.stringify(task.result||{status:task.status,attempts:task.attempts},null,2),box,{className:'fleet-result'});
     }
+  }
+  function planUsage(plan) {
+    const up=Number(plan.uploaded)||0,down=Number(plan.downloaded)||0,legacy=Number(plan.legacyCombined)||0,limit=Number(plan.trafficLimit)||0;
+    return {up,down,legacy,used:up+down+legacy,limit,remaining:limit>0?Math.max(0,limit-up-down-legacy):0};
+  }
+  function planState(plan) {
+    if(!plan.enabled)return 'disabled';
+    if(plan.expired)return 'expired';
+    if(plan.suspended)return 'suspended';
+    return 'active';
+  }
+  function planStateText(plan) {
+    return ({active:tr('可用','Active'),suspended:tr('已停用','Suspended'),expired:tr('已到期','Expired'),disabled:tr('已关闭','Disabled')})[planState(plan)];
+  }
+  function gbValue(bytes) {return String((Number(bytes)||0)/1073741824);}
+  function localDateValue(millis) {
+    if(!millis)return '';
+    const date=new Date(Number(millis));
+    if(!Number.isFinite(+date))return '';
+    const pad=value=>String(value).padStart(2,'0');
+    return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  async function loadPlans() {return request('/plans');}
+  function renderPlans(content) {
+    const box=block(content,tr('订阅设计','Subscription plans'),tr('组合多台子服务器的节点，共用流量额度和到期时间。流量用完或到期后，子服务器停用方案用户。流量按 Mihomo 活跃连接采样，短连接可能漏计。','Combine nodes from multiple child servers under a shared quota and expiry. Child servers disable plan users when the quota or expiry is reached. Usage is sampled from active Mihomo connections and may miss short transfers.'));
+    const actions=el('div',undefined,box,{className:'fleet-toolbar'});
+    button(tr('新建方案','New plan'),actions,()=>editPlan(),true);
+    button(tr('刷新','Refresh'),actions,()=>renderPlanCards());
+    el('div',undefined,box,{id:'fleet-plans',className:'fleet-cards'});
+    renderPlanCards().catch(error=>output(error.message,true));
+  }
+  async function renderPlanCards(view) {
+    const list=root.querySelector('#fleet-plans');if(!list)return;
+    view ||= await loadPlans();
+    if(!list.isConnected)return;
+    list.replaceChildren();
+    const plans=view.plans||[];
+    if(!plans.length){empty(list,tr('还没有订阅方案','No subscription plans yet'),tr('选择多台子服务器上的节点，生成一条带剩余流量的订阅。','Select nodes from several child servers to create one subscription with remaining traffic.'));return;}
+    for(const plan of plans){
+      const card=el('article',undefined,list,{className:'fleet-node-card'});
+      const head=el('div',undefined,card,{className:'fleet-node-head'}),title=el('div',undefined,head);
+      el('h3',plan.name,title,{className:'fleet-node-title'});
+      const badge=el('span',planStateText(plan),title,{className:'fleet-node-state'});badge.dataset.state=planState(plan)==='active'?'online':planState(plan)==='expired'?'pending':'revoked';
+      const usage=planUsage(plan),facts=el('dl',undefined,card,{className:'fleet-node-facts'});
+      const row=(label,value)=>{el('dt',label,facts);el('dd',value,facts);};
+      row(tr('节点','Nodes'),String((plan.members||[]).length));
+      row(tr('已用 / 总量','Used / total'),`${bytes(usage.used)} / ${usage.limit?bytes(usage.limit):tr('不限','Unlimited')}`);
+      row(tr('剩余流量','Remaining'),usage.limit?bytes(usage.remaining):tr('不限','Unlimited'));
+      row(tr('Hysteria2 每连接出口上限','Hysteria2 egress per connection'),plan.speedLimit?`${plan.speedLimit} Mbps`:'—');
+      row(tr('到期','Expiry'),plan.expiryTime?formatTime(plan.expiryTime):tr('不限','Unlimited'));
+      row(tr('重置周期','Reset period'),({never:tr('不重置','Never'),hourly:tr('每小时','Hourly'),daily:tr('每天','Daily'),weekly:tr('每周','Weekly'),monthly:tr('每月','Monthly')})[plan.resetPeriod]||plan.resetPeriod||tr('不重置','Never'));
+      if(plan.pendingNodes)row(tr('等待同步','Awaiting sync'),String(plan.pendingNodes));
+      const urls=el('div',undefined,card,{className:'fleet-plan-links'});
+      const page=field(urls,tr('订阅页面','Subscription page'),plan.pageURL);page.readOnly=true;
+      const clash=field(urls,tr('Clash 订阅','Clash subscription'),plan.clashURL);clash.readOnly=true;
+      const buttons=el('div',undefined,card,{className:'fleet-card-actions fleet-plan-actions'});
+      button(tr('复制 Clash','Copy Clash'),buttons,async()=>{await copyText(plan.clashURL);output(tr('Clash 订阅已复制','Clash subscription copied'));});
+      button(tr('编辑','Edit'),buttons,()=>editPlan(plan,view.nodes||[]));
+      const reset=button(tr('重置流量','Reset traffic'),buttons,async()=>{if(!await upConfirm(tr(`重置“${plan.name}”的本期流量？`,`Reset the current usage of “${plan.name}”?`),{danger:true}))return;await request('/plans/'+encodeURIComponent(plan.id)+'/reset',{});await renderPlanCards();output(tr('本期流量已重置','Current usage reset'));});
+      const remove=button(tr('删除','Delete'),buttons,async()=>{if(!await upConfirm(tr(`删除“${plan.name}”？订阅会立即失效，子服务器上的原节点会恢复。`,`Delete “${plan.name}”? The subscription stops immediately and the original nodes are restored.`),{danger:true}))return;await request('/plans/'+encodeURIComponent(plan.id),{},'DELETE');await renderPlanCards();output(tr('订阅方案已删除','Subscription plan deleted'));});
+      remove.classList.add('fleet-danger');reset.classList.add('fleet-danger');
+    }
+  }
+  async function editPlan(plan,knownNodes) {
+    const catalog=knownNodes||(await loadPlans()).nodes||[];
+    const body=modal(plan?tr('编辑订阅方案','Edit subscription plan'):tr('新建订阅方案','New subscription plan'));
+    const form=el('form',undefined,body),name=field(form,tr('方案名称','Plan name'),plan?.name||'');name.required=true;name.maxLength=80;
+    name.oninput=()=>name.setCustomValidity('');
+    const grid=el('div',undefined,form,{className:'fleet-form-grid'});
+    const traffic=field(grid,tr('总流量（GB，0 为不限）','Total traffic (GB, 0 = unlimited)'),gbValue(plan?.trafficLimit),'number');traffic.min='0';traffic.step='any';
+    const expiry=field(grid,tr('到期时间（留空为不限）','Expiry (empty = unlimited)'),localDateValue(plan?.expiryTime),'datetime-local');
+    const speed=field(grid,tr('每连接限速（Mbps，0 为不限）','Rate limit per connection (Mbps, 0 = unlimited)'),plan?.speedLimit?String(plan.speedLimit):'0','number',tr('仅支持单用户 Hysteria2 入站。限速使用 Brutal 协商，对入站和出口均设上限。','Requires a single-user Hysteria2 listener. Brutal negotiation applies caps in both directions.'));speed.min='0';speed.max='100000';speed.step='1';
+    const reset=pick(grid,tr('流量重置','Traffic reset'),[['never',tr('不重置','Never')],['hourly',tr('每小时','Hourly')],['daily',tr('每天','Daily')],['weekly',tr('每周','Weekly')],['monthly',tr('每月','Monthly')]],plan?.resetPeriod||'never');
+    const enabledWrap=el('label',undefined,form,{className:'fleet-check'}),enabled=el('input',undefined,enabledWrap,{type:'checkbox',checked:plan?!!plan.enabled:true});el('span',tr('启用方案','Enable plan'),enabledWrap);
+    el('h3',tr('选择节点','Select nodes'),form);
+    const search=field(form,tr('搜索节点','Search nodes'),'','search');search.placeholder=tr('服务器、入站或用户名','Server, inbound, or username');
+    const selected=new Set((plan?.members||[]).map(member=>[member.nodeId,member.inboundId,member.clientId].join('\u001f')));
+    const choices=el('div',undefined,form,{className:'fleet-plan-choices'});
+    const catalogByKey=new Map(catalog.map(node=>[[node.nodeId,node.inboundId,node.clientId].join('\u001f'),node]));
+    for(const key of selected){if(!catalogByKey.has(key))selected.delete(key);}
+    const paint=()=>{
+      const query=search.value.trim().toLowerCase();
+      const rows=document.createDocumentFragment();
+      for(const [key,node] of catalogByKey){
+        if(query&&![node.nodeName,node.inboundName,node.username,node.address,node.type].some(value=>String(value||'').toLowerCase().includes(query)))continue;
+        const taken=node.planId&&node.planId!==plan?.id;
+        const label=el('label',undefined,rows,{className:'fleet-plan-choice'});
+        const check=el('input',undefined,label,{type:'checkbox',checked:selected.has(key),disabled:!!taken});
+        check.onchange=()=>check.checked?selected.add(key):selected.delete(key);
+        const text=el('span',undefined,label);
+        el('strong',`${node.nodeName} · ${node.inboundName}`,text);
+        const detail=taken?tr('已在其他方案中','Used by another plan'):`${node.address}:${node.port}`;
+        el('small',`${node.username} · ${node.type} · ${detail}`,text);
+      }
+      if(!rows.childElementCount)empty(rows,tr('没有匹配的节点','No matching nodes'));
+      choices.replaceChildren(rows);
+    };
+    search.oninput=paint;
+    paint();
+    const footerActions=footer(form);button(tr('取消','Cancel'),footerActions,closeDialog);
+    const save=el('button',tr('保存并发布','Save and publish'),footerActions,{type:'submit',className:'primary-btn'});
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(!name.value.trim()){name.setCustomValidity(tr('请填写方案名称','Enter a plan name'));form.reportValidity();return;}
+      if(!selected.size){output(tr('至少选择一个节点','Select at least one node'),true);return;}
+      if(Number(speed.value)>0&&[...selected].some(key=>!catalogByKey.get(key).supportsSpeedLimit)){
+        output(tr('所选节点必须全部是单用户 Hysteria2 入站才可限速。','Select only single-user Hysteria2 listeners to apply a rate limit.'),true);return;
+      }
+      const trafficLimit=Math.round(Number(traffic.value)*1073741824);
+      if(!Number.isSafeInteger(trafficLimit)){output(tr('流量额度过大','Traffic quota is too large'),true);return;}
+      const members=[...selected].map(key=>{const {nodeId,inboundId,clientId}=catalogByKey.get(key);return {nodeId,inboundId,clientId};});
+      save.disabled=true;
+      try{
+        await request('/plans'+(plan?'/'+encodeURIComponent(plan.id):''),{name:name.value.trim(),enabled:enabled.checked,trafficLimit,expiryTime:expiry.value?new Date(expiry.value).getTime():0,speedLimit:Number(speed.value),resetPeriod:reset.value,members},plan?'PUT':'POST');
+        closeDialog();
+        await renderPlanCards();
+        output(tr('订阅方案已保存','Subscription plan saved'));
+      }catch(error){output(error.message,true);}
+      finally{save.disabled=false;}
+    };
+    name.focus();
   }
   function renderSubscriptions(content) {
     const box=block(content,t('subscriptions'),tr('汇总所有子服务器的用户订阅。订阅地址包含访问令牌，请只分享给对应用户。','Aggregated subscriptions across child servers. URLs contain access tokens; share only with the intended user.'));
@@ -551,8 +672,9 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     // Polling must not replace forms, lose focus, collapse menus or erase drafts.
     const shape=nodes=>JSON.stringify(nodes.map(n=>[n.id,n.name,n.address,n.configuredAddress,n.seenIP,n.addressSource,n.revoked,n.needsUpgrade]));
     if(previous&&shape(filtered())!==shape(filtered(previous)))renderCards();
+    const cards=new Map(Array.from(root.querySelectorAll('[data-node-card]'),card=>[card.dataset.nodeCard,card]));
     for(const node of data.nodes||[]) {
-      const card=Array.from(root.querySelectorAll('[data-node-card]')).find(c=>c.dataset.nodeCard===node.id);if(!card)continue;
+      const card=cards.get(node.id);if(!card)continue;
       const badge=card.querySelector('[data-node-state]');badge.textContent=stateText(node);badge.dataset.state=state(node);
       card.querySelector('[data-fleet-core]').textContent=state(node)==='pending'?tr('等待接入','Awaiting connection'):t(node.status?.running?'running':'stopped');card.querySelector('[data-fleet-sync]').textContent=syncText(node);card.querySelector('[data-fleet-seen]').textContent=formatTime(node.lastSeen);
       const usage=traffic(node);card.querySelector('[data-fleet-traffic]').textContent=bytes(usage.up+usage.down+usage.legacy);card.querySelector('[data-fleet-directions]').textContent=`${bytes(usage.up)} / ${bytes(usage.down)}`;card.querySelector('[data-fleet-version]').textContent=node.status?.version||'—';

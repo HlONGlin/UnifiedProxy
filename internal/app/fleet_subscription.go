@@ -6,7 +6,9 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"sync"
 
+	"github.com/hlonglin/unifiedproxy/internal/control"
 	"github.com/hlonglin/unifiedproxy/internal/fleet"
 )
 
@@ -16,49 +18,126 @@ type fleetSubscriptionSidecar struct {
 	Config   fleet.Sidecar
 }
 
+type fleetSubscriptionCache struct {
+	mu      sync.Mutex
+	models  map[string]*fleetSubscriptionModel
+	digests map[string]string
+}
+
+type fleetSubscriptionModel struct {
+	inbounds map[string]*Inbound
+	clients  map[string][]fleetSubscriptionClientRef
+	sidecars map[string][]fleet.Sidecar
+	err      error
+}
+
+type fleetSubscriptionClientRef struct {
+	inbound *Inbound
+	client  int
+}
+
+type fleetSubscriptionNode struct {
+	control.SubscriptionNode
+	model *fleetSubscriptionModel
+}
+
+func parseFleetSubscriptionModel(node control.SubscriptionNode) *fleetSubscriptionModel {
+	model := &fleetSubscriptionModel{}
+	var state State
+	if model.err = json.Unmarshal(node.Model, &state); model.err != nil {
+		return model
+	}
+	seedLegacyTraffic(&state, State{})
+	model.inbounds = make(map[string]*Inbound, len(state.Inbounds))
+	model.clients = make(map[string][]fleetSubscriptionClientRef)
+	model.sidecars = make(map[string][]fleet.Sidecar)
+	for i := range state.Inbounds {
+		inbound := &state.Inbounds[i]
+		if model.inbounds[inbound.ID] == nil {
+			model.inbounds[inbound.ID] = inbound
+		}
+		for j, client := range inbound.Clients {
+			username := subscriptionUsername(client)
+			if username != "" {
+				model.clients[username] = append(model.clients[username], fleetSubscriptionClientRef{inbound, j})
+			}
+		}
+	}
+	for _, sidecar := range node.Sidecars {
+		if sidecar.Enabled && sidecar.Username != "" {
+			model.sidecars[sidecar.Username] = append(model.sidecars[sidecar.Username], sidecar)
+		}
+	}
+	return model
+}
+
+// Cached models are immutable. Address, applied revision and traffic come
+// from the same live store snapshot even when a model is reused.
+func (a *App) fleetSubscriptionNodes() []fleetSubscriptionNode {
+	cache := &a.fleetSubscriptions
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	nodes := a.fleet.store.SubscriptionNodes(cache.digests)
+	if cache.models == nil {
+		cache.models = make(map[string]*fleetSubscriptionModel)
+		cache.digests = make(map[string]string)
+	}
+	out := make([]fleetSubscriptionNode, 0, len(nodes))
+	active := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
+		active[node.ID] = true
+		if node.Digest == "" || cache.digests[node.ID] != node.Digest {
+			cache.models[node.ID] = parseFleetSubscriptionModel(node)
+			cache.digests[node.ID] = node.Digest
+		}
+		node.Model, node.Sidecars = nil, nil
+		out = append(out, fleetSubscriptionNode{node, cache.models[node.ID]})
+	}
+	for id := range cache.models {
+		if !active[id] {
+			delete(cache.models, id)
+			delete(cache.digests, id)
+		}
+	}
+	return out
+}
+
 func (a *App) refreshFleetSubscriptions() error {
-	if a.fleet == nil {
-		configs := a.localSidecarConfigs()
-		if len(configs) == 0 {
-			return nil
+	if a.fleet != nil {
+		var clients []Client
+		for _, node := range a.fleetSubscriptionNodes() {
+			if node.model.err != nil {
+				return node.model.err
+			}
+			for username := range node.model.clients {
+				clients = append(clients, Client{Username: username})
+			}
+			for username := range node.model.sidecars {
+				clients = append(clients, Client{Username: username})
+			}
 		}
 		m := a.manager
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		clients := allStateClients(m.state.Inbounds)
-		for _, s := range configs {
-			if s.Enabled && s.Username != "" {
-				clients = append(clients, Client{Username: s.Username})
-			}
-		}
-		before := len(m.state.SubscriptionTokens)
-		if err := m.ensureSubscriptionTokensLocked(clients); err != nil {
-			return err
-		}
-		if len(m.state.SubscriptionTokens) != before {
-			return m.saveLocked()
-		}
-		return nil
+		return ensureFleetSubscriptionTokensLocked(m, clients)
 	}
-	clients := []Client{}
-	for _, node := range a.fleet.store.Nodes() {
-		if node.Revoked || node.Desired == nil {
-			continue
-		}
-		var state State
-		if err := json.Unmarshal(node.Desired.Model, &state); err != nil {
-			return err
-		}
-		clients = append(clients, allStateClients(state.Inbounds)...)
-		for _, s := range node.Desired.Sidecars {
-			if s.Enabled && s.Username != "" {
-				clients = append(clients, Client{Username: s.Username})
-			}
-		}
+	configs := a.localSidecarConfigs()
+	if len(configs) == 0 {
+		return nil
 	}
 	m := a.manager
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	clients := allStateClients(m.state.Inbounds)
+	for _, s := range configs {
+		if s.Enabled && s.Username != "" {
+			clients = append(clients, Client{Username: s.Username})
+		}
+	}
+	return ensureFleetSubscriptionTokensLocked(m, clients)
+}
+
+func ensureFleetSubscriptionTokensLocked(m *CoreManager, clients []Client) error {
 	before := len(m.state.SubscriptionTokens)
 	if err := m.ensureSubscriptionTokensLocked(clients); err != nil {
 		return err
@@ -70,22 +149,17 @@ func (a *App) refreshFleetSubscriptions() error {
 }
 
 func (a *App) fleetSubscriptionSnapshot(path string) (subscriptionSnapshot, subscriptionFormat, bool) {
-	if err := a.refreshFleetSubscriptions(); err != nil {
-		return subscriptionSnapshot{}, subscriptionFormatPage, false
-	}
 	m := a.manager
 	m.mu.Lock()
 	settings := m.state.Settings
 	token, format, ok := matchSubscriptionPath(settings, path)
-	if !ok {
-		m.mu.Unlock()
-		return subscriptionSnapshot{}, subscriptionFormatPage, false
-	}
 	username := ""
-	for user, t := range m.state.SubscriptionTokens {
-		if t == token {
-			username = user
-			break
+	if ok {
+		for user, candidate := range m.state.SubscriptionTokens {
+			if candidate == token {
+				username = user
+				break
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -93,42 +167,35 @@ func (a *App) fleetSubscriptionSnapshot(path string) (subscriptionSnapshot, subs
 		return subscriptionSnapshot{}, subscriptionFormatPage, false
 	}
 	snapshot := subscriptionSnapshot{Settings: settings, Username: username, Token: token}
-	for _, node := range a.fleet.store.Nodes() {
-		address := node.EffectiveAddress()
-		if node.Revoked || node.Desired == nil || address == "" {
+	for _, node := range a.fleetSubscriptionNodes() {
+		if node.Address == "" || node.model.err != nil {
 			continue
 		}
-		var state State
-		if json.Unmarshal(node.Desired.Model, &state) != nil {
-			continue
-		}
-		seedLegacyTraffic(&state, State{})
-		for _, in := range state.Inbounds {
+		for _, ref := range node.model.clients[username] {
+			in := *ref.inbound
 			in.Name = node.Name + " / " + in.Name
-			for _, client := range in.Clients {
-				if subscriptionUsername(client) != username {
-					continue
+			client := in.Clients[ref.client]
+			if usage, ok := node.Traffic[in.ID+":"+client.ID]; ok {
+				client.Traffic = subscriptionTrafficStats(usage)
+				client.LastOnline = usage.LastOnline
+				if node.Applied && usage.ExpiryTime > client.ExpiryTime {
+					client.ExpiryTime = usage.ExpiryTime
 				}
-				if usage, ok := node.Status.Traffic[in.ID+":"+client.ID]; ok {
-					client.Traffic = TrafficStats{LegacyCombined: usage.LegacyCombined, AllTimeLegacyCombined: usage.AllTimeLegacyCombined, Up: usage.Up, Down: usage.Down, AllTimeUp: usage.AllTimeUp, AllTimeDown: usage.AllTimeDown}
-					client.LastOnline = usage.LastOnline
-					if node.Status.Revision == node.Desired.Revision && node.Status.Digest == node.Desired.Digest && usage.ExpiryTime > client.ExpiryTime {
-						client.ExpiryTime = usage.ExpiryTime
-					}
-				}
-				if usage, ok := node.Status.Traffic[in.ID]; ok {
-					in.Traffic = TrafficStats{LegacyCombined: usage.LegacyCombined, AllTimeLegacyCombined: usage.AllTimeLegacyCombined, Up: usage.Up, Down: usage.Down, AllTimeUp: usage.AllTimeUp, AllTimeDown: usage.AllTimeDown}
-				}
-				snapshot.Clients = append(snapshot.Clients, subscriptionClient{Inbound: in, Client: client, Server: address})
 			}
+			if usage, ok := node.Traffic[in.ID]; ok {
+				in.Traffic = subscriptionTrafficStats(usage)
+			}
+			snapshot.Clients = append(snapshot.Clients, subscriptionClient{Inbound: in, Client: client, Server: node.Address})
 		}
-		for _, s := range node.Desired.Sidecars {
-			if s.Enabled && s.Username == username {
-				snapshot.FleetSidecars = append(snapshot.FleetSidecars, fleetSubscriptionSidecar{NodeName: node.Name, Server: address, Config: s})
-			}
+		for _, s := range node.model.sidecars[username] {
+			snapshot.FleetSidecars = append(snapshot.FleetSidecars, fleetSubscriptionSidecar{NodeName: node.Name, Server: node.Address, Config: s})
 		}
 	}
 	return snapshot, format, len(snapshot.Clients) > 0 || len(snapshot.FleetSidecars) > 0
+}
+
+func subscriptionTrafficStats(usage fleet.Usage) TrafficStats {
+	return TrafficStats{LegacyCombined: usage.LegacyCombined, AllTimeLegacyCombined: usage.AllTimeLegacyCombined, Up: usage.Up, Down: usage.Down, AllTimeUp: usage.AllTimeUp, AllTimeDown: usage.AllTimeDown}
 }
 
 func (a *App) localSidecarConfigs() []fleet.Sidecar {

@@ -487,12 +487,38 @@ func TestSubscriptionAggregatesSameUsernameAcrossInbounds(t *testing.T) {
 		t.Fatalf("unexpected token map: %#v", manager.state.SubscriptionTokens)
 	}
 	snapshot := subscriptionSnapshot{Settings: Settings{ClashPath: "/clash"}, Username: "alice", Token: manager.state.SubscriptionTokens["alice"], Clients: []subscriptionClient{{Inbound: Inbound{Name: "one", Type: "shadowsocks", Port: 1001, Enabled: true, Cipher: "aes-256-gcm"}, Client: clients[0]}, {Inbound: Inbound{Name: "two", Type: "shadowsocks", Port: 1002, Enabled: true, Cipher: "aes-256-gcm"}, Client: clients[1]}}}
-	if got := subscriptionLinks(snapshot, "example.com"); len(got) != 2 {
-		t.Fatalf("subscription node count = %d, want 2", len(got))
+	for _, links := range []func(subscriptionSnapshot, string) []subscriptionNode{subscriptionLinks, crossSubscriptionLinks} {
+		got := links(snapshot, "example.com")
+		if len(got) != 2 || got[0].Name != "one" || got[1].Name != "two" ||
+			!strings.HasSuffix(got[0].URL, "#one") || !strings.HasSuffix(got[1].URL, "#two") {
+			t.Fatalf("unexpected subscription links: %#v", got)
+		}
 	}
 	data, err := buildMihomoSubscription(snapshot, "example.com")
-	if err != nil || !strings.Contains(string(data), "one-alice") || !strings.Contains(string(data), "two-alice-2") {
+	if err != nil || !strings.Contains(string(data), `name: "one"`) || !strings.Contains(string(data), `name: "two"`) || strings.Contains(string(data), "alice") {
 		t.Fatalf("unexpected Mihomo subscription: err=%v\n%s", err, data)
+	}
+}
+
+func TestSubscriptionInboundRemarksWithDuplicateNames(t *testing.T) {
+	client := Client{Name: "Account label", Username: "login", Password: "secret", Enabled: true}
+	listener := Inbound{Name: "listener", Notes: " HK ", Type: "socks", Port: 1080, Enabled: true}
+	numbered := listener
+	numbered.Notes = "HK 2"
+	snapshot := subscriptionSnapshot{Clients: []subscriptionClient{
+		{Inbound: listener, Client: client, Server: "first.example"},
+		{Inbound: numbered, Client: client, Server: "second.example"},
+		{Inbound: listener, Client: client, Server: "third.example"},
+	}}
+	proxies := subscriptionProxies(snapshot, "example.com")
+	_, tags := singboxNodeOutbounds(snapshot, "example.com")
+	if len(proxies) != 3 || len(tags) != 3 {
+		t.Fatalf("got %d Mihomo proxies and %d sing-box tags, want three of each", len(proxies), len(tags))
+	}
+	for index, want := range []string{"HK", "HK 2", "HK 3"} {
+		if proxies[index]["name"] != want || tags[index] != want || proxies[index]["username"] != client.Username {
+			t.Fatalf("unexpected exported node %d: proxy=%#v tag=%q", index, proxies[index], tags[index])
+		}
 	}
 }
 
@@ -577,46 +603,46 @@ func TestSingboxSubscriptionProducer(t *testing.T) {
 	if len(config.Outbounds) != 10 {
 		t.Fatalf("outbound count = %d, want 10: %v", len(config.Outbounds), byTag)
 	}
-	if _, ok := byTag["mi-u"]; ok {
+	if _, ok := byTag["mi"]; ok {
 		t.Fatal("mieru has no sing-box outbound and must be skipped")
 	}
-	if _, ok := byTag["xh-u"]; ok {
+	if _, ok := byTag["xh"]; ok {
 		t.Fatal("XHTTP transport is unsupported by sing-box and must be skipped")
 	}
-	if ss := byTag["ss-u"]; ss["type"] != "shadowsocks" || ss["method"] != "aes-256-gcm" || ss["password"] != "sp" || ss["server"] != "srv.example" {
+	if ss := byTag["ss"]; ss["type"] != "shadowsocks" || ss["method"] != "aes-256-gcm" || ss["password"] != "sp" || ss["server"] != "srv.example" {
 		t.Fatalf("unexpected shadowsocks outbound: %#v", ss)
 	}
-	vl := byTag["vl-u"]
+	vl := byTag["vl"]
 	vlTLS := obj(vl["tls"])
 	vlReality := obj(vlTLS["reality"])
 	if vl["type"] != "vless" || vl["uuid"] != "uuid-1" || vl["flow"] != "xtls-rprx-vision" || vlTLS["server_name"] != "reality.example" || vlReality["public_key"] != "PBK" {
 		t.Fatalf("unexpected vless outbound: %#v", vl)
 	}
-	vm := byTag["vm-u"]
+	vm := byTag["vm"]
 	vmTransport := obj(vm["transport"])
 	if vm["type"] != "vmess" || vm["security"] != "auto" || vmTransport["type"] != "ws" || vmTransport["path"] != "/ws" || obj(vmTransport["headers"])["Host"] != "h.com" || !obj(vm["tls"])["enabled"].(bool) {
 		t.Fatalf("unexpected vmess outbound: %#v", vm)
 	}
-	tj := byTag["tj-u"]
+	tj := byTag["tj"]
 	if tj["type"] != "trojan" || tj["password"] != "tp" || obj(tj["transport"])["service_name"] != "gsvc" || obj(tj["tls"])["server_name"] != "t.com" {
 		t.Fatalf("unexpected trojan outbound: %#v", tj)
 	}
-	hy := byTag["hy-u"]
+	hy := byTag["hy"]
 	if hy["type"] != "hysteria2" || obj(hy["obfs"])["type"] != "salamander" || obj(hy["obfs"])["password"] != "o" || !obj(hy["tls"])["enabled"].(bool) {
 		t.Fatalf("unexpected hysteria2 outbound: %#v", hy)
 	}
-	tu := byTag["tu-u"]
+	tu := byTag["tu"]
 	if tu["type"] != "tuic" || tu["uuid"] != "uuid-3" || tu["password"] != "tup" || tu["congestion_control"] != "bbr" || tu["udp_relay_mode"] != "native" {
 		t.Fatalf("unexpected tuic outbound: %#v", tu)
 	}
-	if at := byTag["at-u"]; at["type"] != "anytls" || at["password"] != "ap" || !obj(at["tls"])["enabled"].(bool) || obj(at["tls"])["server_name"] != "at.com" || obj(at["tls"])["insecure"] != true || obj(obj(at["tls"])["utls"])["fingerprint"] != "firefox" {
-		t.Fatalf("unexpected anytls outbound: %#v", byTag["at-u"])
+	if at := byTag["at"]; at["type"] != "anytls" || at["password"] != "ap" || !obj(at["tls"])["enabled"].(bool) || obj(at["tls"])["server_name"] != "at.com" || obj(at["tls"])["insecure"] != true || obj(obj(at["tls"])["utls"])["fingerprint"] != "firefox" {
+		t.Fatalf("unexpected anytls outbound: %#v", byTag["at"])
 	}
 	if got := obj(singboxTLSBlock(Inbound{Type: "anytls"}, "srv.example", true)["utls"])["fingerprint"]; got != "chrome" {
 		t.Fatalf("default anytls uTLS fingerprint = %v, want chrome", got)
 	}
-	if sk := byTag["sk-u"]; sk["type"] != "socks" || sk["version"] != "5" || sk["username"] != "su" || sk["password"] != "skp" {
-		t.Fatalf("unexpected socks outbound: %#v", byTag["sk-u"])
+	if sk := byTag["sk"]; sk["type"] != "socks" || sk["version"] != "5" || sk["username"] != "su" || sk["password"] != "skp" {
+		t.Fatalf("unexpected socks outbound: %#v", byTag["sk"])
 	}
 	proxy := byTag["PROXY"]
 	if proxy["type"] != "selector" || config.Route["final"] != "PROXY" {
@@ -672,19 +698,19 @@ func TestClientSubscriptionProducers(t *testing.T) {
 
 	// Surge: reality / grpc / vless / mieru nodes vanish, ws+obfs+tuic+hy survive.
 	surge := body(subscriptionFormatSurge)
-	if !hasLine(surge, "ss-u=ss,srv.example,8388,encrypt-method=aes-256-gcm,password=\"sp\",obfs=http,obfs-host=obfs.com,udp-relay=true") {
+	if !hasLine(surge, "ss=ss,srv.example,8388,encrypt-method=aes-256-gcm,password=\"sp\",obfs=http,obfs-host=obfs.com,udp-relay=true") {
 		t.Fatalf("unexpected surge ss line:\n%s", surge)
 	}
-	if !hasLine(surge, "vm-u=vmess,srv.example,80,username=uuid-3,ws=true,ws-path=/ws,ws-headers=\"Host:\"h.com\"\",vmess-aead=true,tls=true,sni=\"h.com\",udp-relay=true") {
+	if !hasLine(surge, "vm=vmess,srv.example,80,username=uuid-3,ws=true,ws-path=/ws,ws-headers=\"Host:\"h.com\"\",vmess-aead=true,tls=true,sni=\"h.com\",udp-relay=true") {
 		t.Fatalf("unexpected surge vmess ws line:\n%s", surge)
 	}
-	if !hasLine(surge, "tu-u=tuic-v5,srv.example,8444,uuid=uuid-5,password=\"tup\",sni=\"tu.com\"") {
+	if !hasLine(surge, "tu=tuic-v5,srv.example,8444,uuid=uuid-5,password=\"tup\",sni=\"tu.com\"") {
 		t.Fatalf("unexpected surge tuic line:\n%s", surge)
 	}
-	if !strings.Contains(surge, "hy-u=hysteria2,srv.example,8443,password=\"hp\",salamander-password=\"o\",sni=\"hy.com\",download-bandwidth=200") {
+	if !strings.Contains(surge, "hy=hysteria2,srv.example,8443,password=\"hp\",salamander-password=\"o\",sni=\"hy.com\",download-bandwidth=200") {
 		t.Fatalf("unexpected surge hysteria2 line:\n%s", surge)
 	}
-	for _, gone := range []string{"vlr-u=", "vlw-u=", "vg-u=", "tg-u=", "mi-u="} {
+	for _, gone := range []string{"vlr=", "vlw=", "vg=", "tg=", "mi="} {
 		if strings.Contains(surge, gone) {
 			t.Fatalf("surge must skip %q:\n%s", gone, surge)
 		}
@@ -692,21 +718,21 @@ func TestClientSubscriptionProducers(t *testing.T) {
 
 	// Surfboard: same skips, trojan password unquoted, ws-headers unquoted whole.
 	surfboard := body(subscriptionFormatSurfboard)
-	if !strings.Contains(surfboard, "tj-u=trojan,srv.example,443,password=tp,ws=true,ws-path=/tws") {
+	if !strings.Contains(surfboard, "tj=trojan,srv.example,443,password=tp,ws=true,ws-path=/tws") {
 		t.Fatalf("unexpected surfboard trojan line:\n%s", surfboard)
 	}
-	if strings.Contains(surfboard, "vlr-u=") || strings.Contains(surfboard, "vg-u=") {
+	if strings.Contains(surfboard, "vlr=") || strings.Contains(surfboard, "vg=") {
 		t.Fatalf("surfboard must skip reality/grpc nodes:\n%s", surfboard)
 	}
 
 	// SurgeMac: unsupported nodes become external lines with an embedded config.
 	surgeMac := body(subscriptionFormatSurgeMac)
-	if !hasLine(surgeMac, "ss-u=ss,") {
+	if !hasLine(surgeMac, "ss=ss,") {
 		t.Fatalf("surge mac keeps native surge lines:\n%s", surgeMac)
 	}
 	externalLine := ""
 	for _, line := range lines(surgeMac) {
-		if strings.HasPrefix(line, "vlr-u=external,") {
+		if strings.HasPrefix(line, "vlr=external,") {
 			externalLine = line
 		}
 	}
@@ -737,13 +763,13 @@ func TestClientSubscriptionProducers(t *testing.T) {
 
 	// Loon: reality survives, tuic/grpc/mieru do not, ss uses positional cipher.
 	loon := body(subscriptionFormatLoon)
-	if !hasLine(loon, "ss-u=shadowsocks,srv.example,8388,aes-256-gcm,\"sp\",obfs-name=http,obfs-host=obfs.com,udp=true") {
+	if !hasLine(loon, "ss=shadowsocks,srv.example,8388,aes-256-gcm,\"sp\",obfs-name=http,obfs-host=obfs.com,udp=true") {
 		t.Fatalf("unexpected loon ss line:\n%s", loon)
 	}
-	if !strings.Contains(loon, "vlr-u=vless,srv.example,443,\"uuid-1\",transport=tcp,over-tls=true,sni=reality.example,public-key=\"PBK\",short-id=ab,udp=true") {
+	if !strings.Contains(loon, "vlr=vless,srv.example,443,\"uuid-1\",transport=tcp,over-tls=true,sni=reality.example,public-key=\"PBK\",short-id=ab,udp=true") {
 		t.Fatalf("unexpected loon vless reality line:\n%s", loon)
 	}
-	for _, gone := range []string{"tu-u=", "tg-u=", "mi-u="} {
+	for _, gone := range []string{"tu=", "tg=", "mi="} {
 		if strings.Contains(loon, gone) {
 			t.Fatalf("loon must skip %q:\n%s", gone, loon)
 		}
@@ -751,16 +777,16 @@ func TestClientSubscriptionProducers(t *testing.T) {
 
 	// QX: tag suffix, inverted tls-verification, reality appended after the tag.
 	qx := body(subscriptionFormatQX)
-	if !hasLine(qx, "shadowsocks=srv.example:8388,method=aes-256-gcm,password=sp,obfs=http,obfs-host=obfs.com,udp-relay=true,tag=ss-u") {
+	if !hasLine(qx, "shadowsocks=srv.example:8388,method=aes-256-gcm,password=sp,obfs=http,obfs-host=obfs.com,udp-relay=true,tag=ss") {
 		t.Fatalf("unexpected qx ss line:\n%s", qx)
 	}
-	if !strings.Contains(qx, "tj-u") || !strings.Contains(qx, ",obfs=wss,obfs-uri=/tws,tls-verification=false,tls-host=t.com,udp-relay=true,tag=tj-u") {
+	if !strings.Contains(qx, "tj") || !strings.Contains(qx, ",obfs=wss,obfs-uri=/tws,tls-verification=false,tls-host=t.com,udp-relay=true,tag=tj") {
 		t.Fatalf("unexpected qx trojan line:\n%s", qx)
 	}
-	if !strings.Contains(qx, "vless=srv.example:443,method=none,password=uuid-1,obfs=over-tls,tls-host=reality.example,udp-relay=true,tag=vlr-u,reality-base64-pubkey=PBK,reality-hex-shortid=ab") {
+	if !strings.Contains(qx, "vless=srv.example:443,method=none,password=uuid-1,obfs=over-tls,tls-host=reality.example,udp-relay=true,tag=vlr,reality-base64-pubkey=PBK,reality-hex-shortid=ab") {
 		t.Fatalf("unexpected qx vless reality line:\n%s", qx)
 	}
-	for _, gone := range []string{"hy-u", "tu-u=", "mi-u="} {
+	for _, gone := range []string{"hy", "tu=", "mi="} {
 		if strings.Contains(qx, gone) {
 			t.Fatalf("qx must skip %q:\n%s", gone, qx)
 		}
@@ -4340,8 +4366,8 @@ func TestUpdateSettingsNormalizesBehaviourFields(t *testing.T) {
 		t.Fatalf("updateSettings: %v", err)
 	}
 	stored := m.state.Settings
-	if stored.RemarkModel != "@ei" {
-		t.Fatalf("remarkModel = %q, want @ei (deduped, click order kept)", stored.RemarkModel)
+	if stored.RemarkModel != "@i" {
+		t.Fatalf("remarkModel = %q, want @i (legacy username token removed)", stored.RemarkModel)
 	}
 	if stored.SessionMaxAge != defaultSessionMaxAge {
 		t.Fatalf("sessionMaxAge = %d, want the default %d", stored.SessionMaxAge, defaultSessionMaxAge)
@@ -4737,8 +4763,7 @@ func TestSettingsPageReplicates3xUiLayout(t *testing.T) {
 		"<summary>General</summary>", "<summary>Notifications</summary>", "<summary>Certificaties</summary>",
 		"<summary>External Traffic</summary>", "<summary>Date and Time</summary>", "<summary>Mihomo Core</summary>",
 		"<summary>Admin credentials</summary>",
-		"Remark Model &amp; Separation Character", "Sample Remark:", `id="remark-sample"`,
-		`data-remark-token="i"`, `data-remark-token="e"`, `id="remark-separator"`,
+		"Share Link Remark", `id="remark-sample"`, `id="remark-inbound"`,
 		`name="remarkModel"`, `name="listenIp"`, `name="panelDomain"`, `name="listenPort"`, `name="panelPath"`,
 		`name="sessionMaxAge"`, `name="pageSize"`, `name="language"`,
 		`name="expireDiff"`, `name="trafficDiff"`, `name="panelCertFile"`, `name="panelKeyFile"`,
@@ -4775,7 +4800,7 @@ func TestSettingsPageReplicates3xUiLayout(t *testing.T) {
 	for _, needle := range []string{
 		"'/api/auth/credentials'", "'/api/panel/restart'",
 		"function renderSettings()", "function syncSettingsButtons()", "function applyRemarkModel(model)",
-		"function syncRemarkModel()", "function remarkLabel(inbound,client)", "function splitPanelListen(value)",
+		"function syncRemarkModel(enabled=", "function remarkLabel(inbound)", "function splitPanelListen(value)",
 		"function joinPanelListen(ip,port)", "function inboundPager(current,pages,total)",
 		"async function saveCredentials()", "async function restartPanel()",
 		"localStorage.setItem('up-language'",

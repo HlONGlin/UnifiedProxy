@@ -179,7 +179,6 @@ body.dark .settings-tabbar button.active { color: var(--ink); background: var(--
 .client-switch-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 44px; }
 .client-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); color: var(--text); font-size: var(--p-body-sm); }
 .client-switch-grid .client-switch-row:nth-child(-n/**/+2) { border-top: 0; }
-.remark-model { display: grid; grid-template-columns: minmax(0, 1fr) 88px; gap: 8px; }
 .remark-tokens { display: flex; gap: 8px; }
 .remark-tokens button { flex: 1; height: var(--ctl); min-height: var(--ctl); padding: 0 10px; color: var(--text); }
 .remark-tokens button.active { border-color: var(--teal); color: var(--ink); background: var(--teal); }

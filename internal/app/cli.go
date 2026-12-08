@@ -69,6 +69,9 @@ func cliManager(dataDir string) (*CoreManager, error) {
 		return nil, err
 	}
 	m := &CoreManager{dataDir: dataDir, connectionStats: map[string]connectionSample{}, enforcedClients: map[string]bool{}}
+	if _, err := os.Stat(filepath.Join(dataDir, "fleet.json")); err == nil {
+		m.fleetControl = true
+	}
 	if err := m.load(); err != nil {
 		return nil, err
 	}

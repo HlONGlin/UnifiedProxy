@@ -61,7 +61,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, e, fleet.EnrollmentResponse{NodeID: n.ID, PublicKey: s.Store.Identity.Public(), EncryptionPublicKey: n.EncryptionPublicKey, Protocol: fleet.ProtocolVersion})
 		return
 	}
-	n := s.Store.Node(e.Sender)
+	n := s.Store.nodeIdentity(e.Sender)
 	// Verify the signature before revealing revocation. A valid signature on a
 	// revoked node gets a signed wipe instruction; bad signatures stay a generic 401
 	// so a network attacker cannot trick a node into deleting itself.
@@ -147,7 +147,7 @@ func (s *Server) reply(w http.ResponseWriter, request fleet.Envelope, value any)
 	jsonResponse(w, 200, e)
 }
 func (s *Server) pollReply(w http.ResponseWriter, e fleet.Envelope, id, key string, tasks []fleet.Task) {
-	n := s.Store.Node(id)
+	n := s.Store.nodeIdentity(id)
 	if checkIdentity(n, []string{key}) != nil {
 		jsonResponse(w, 401, map[string]string{"error": errors.New("node identity changed").Error()})
 		return

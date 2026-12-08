@@ -165,6 +165,9 @@ func seedLegacyTraffic(incoming *State, old State) {
 }
 
 func (a *App) handleLegacySubscription(w http.ResponseWriter, r *http.Request) bool {
+	if !strings.HasSuffix(r.URL.Path, "/sub") {
+		return false
+	}
 	a.manager.mu.Lock()
 	archives := append([]legacyMigration(nil), a.manager.state.LegacyMigrations...)
 	settings := a.manager.state.Settings

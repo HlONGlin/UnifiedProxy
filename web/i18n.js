@@ -175,7 +175,7 @@ UnifiedProxy 界面多语言核心（简体中文 / 繁體中文 / English / 日
       'settings.secDateTime': '日期与时间',
       'settings.secMihomoCore': 'Mihomo 核心',
       'settings.secAdminCreds': '管理员凭据',
-      'settings.remarkModel': '备注模型与分隔符',
+      'settings.remarkModel': '分享链接备注',
       'settings.sampleRemark': '备注示例：',
       'settings.listenIp': '监听 IP',
       'settings.descListenIp': '面板的监听 IP 地址。（留空表示监听所有 IP）',
@@ -1096,7 +1096,7 @@ UnifiedProxy 界面多语言核心（简体中文 / 繁體中文 / English / 日
       'settings.secDateTime': 'Date and Time',
       'settings.secMihomoCore': 'Mihomo Core',
       'settings.secAdminCreds': 'Admin credentials',
-      'settings.remarkModel': 'Remark Model & Separation Character',
+      'settings.remarkModel': 'Share Link Remark',
       'settings.sampleRemark': 'Sample Remark:',
       'settings.listenIp': 'Listen IP',
       'settings.descListenIp': 'The IP address for the web panel. (leave blank to listen on all IPs)',
@@ -1917,9 +1917,33 @@ UnifiedProxy 界面多语言核心（简体中文 / 繁體中文 / English / 日
     }
   };
   var GENERATED_LOCALES = window.UNIFIEDPROXY_LOCALES || {};
+  var localeScript = document.currentScript;
+  var localeRequests = {};
   Object.keys(GENERATED_LOCALES).forEach(function (language) {
-    DICT[language] = Object.assign({}, DICT.en, GENERATED_LOCALES[language], LOCALIZED[language] || {});
+    installLocale(language, GENERATED_LOCALES[language]);
   });
+
+  function installLocale(language, entries) {
+    DICT[language] = Object.assign({}, DICT.en, entries, LOCALIZED[language] || {});
+  }
+
+  function loadLocale(language) {
+    if (DICT[language] || !localeScript) return Promise.resolve();
+    if (localeRequests[language]) return localeRequests[language];
+    var url = new URL('i18n-locales.js', localeScript.src);
+    url.searchParams.set('lang', language);
+    var version = document.documentElement.dataset.localeVersion;
+    if (version) url.searchParams.set('v', version);
+    localeRequests[language] = fetch(url)
+      .then(function (response) {
+        if (!response.ok) throw new Error('Could not load locale ' + language);
+        return response.json();
+      })
+      .then(function (entries) { installLocale(language, entries); })
+      .catch(function () { installLocale(language, {}); })
+      .finally(function () { delete localeRequests[language]; });
+    return localeRequests[language];
+  }
 
   /* 页面原始文案 → key。首遍 upApply 按原文精确匹配并打标；之后按 data-i18n* 属性走。 */
   var SOURCE = {
@@ -1989,7 +2013,6 @@ UnifiedProxy 界面多语言核心（简体中文 / 繁體中文 / English / 日
     'Certificaties': 'settings.secCerts', 'External Traffic': 'settings.secExternalTraffic',
     'Date and Time': 'settings.secDateTime', 'Mihomo Core': 'settings.secMihomoCore',
     'Admin credentials': 'settings.secAdminCreds',
-    'Remark Model & Separation Character': 'settings.remarkModel',
     'Sample Remark:': 'settings.sampleRemark',
     'Listen IP': 'settings.listenIp',
     'The IP address for the web panel. (leave blank to listen on all IPs)': 'settings.descListenIp',
@@ -2275,7 +2298,7 @@ UnifiedProxy 界面多语言核心（简体中文 / 繁體中文 / English / 日
   }
 
   function upT(key, params) {
-    var table = DICT[lang] || DICT['zh-CN'];
+    var table = DICT[lang] || DICT.en;
     var text = table[key];
     if (text === undefined && lang !== 'zh-CN') text = DICT['en'][key];
     if (text === undefined) text = DICT['zh-CN'][key];
@@ -2374,9 +2397,13 @@ UnifiedProxy 界面多语言核心（简体中文 / 繁體中文 / English / 日
     var next = SUPPORTED_LANGUAGES.indexOf(value) >= 0 ? value : 'zh-CN';
     languagePreference = next;
     try { localStorage.setItem('up-language', next); } catch (e) {}
-    lang = next;
-    upApply(document);
-    window.dispatchEvent(new Event('up-langchange'));
+    function apply() {
+      if (next !== upGetLang()) return;
+      upApply(document);
+      window.dispatchEvent(new Event('up-langchange'));
+    }
+    if (DICT[next]) apply();
+    else return loadLocale(next).then(apply);
   }
 
   window.upT = upT;
@@ -2388,12 +2415,15 @@ UnifiedProxy 界面多语言核心（简体中文 / 繁體中文 / English / 日
   // Text that page scripts build before DOMContentLoaded (tool button titles,
   // for example) must already be in the chosen language, not zh-CN.
   lang = upGetLang();
+  loadLocale(lang);
   if (document.documentElement.dataset.workspace) {
     try { localStorage.setItem('up-language', lang); } catch (e) {}
   }
 
-  function boot() {
-    lang = upGetLang();
+  async function boot() {
+    var language = upGetLang();
+    await loadLocale(language);
+    if (language !== upGetLang()) return boot();
     upApply(document);
     window.dispatchEvent(new Event('up-langchange'));
     // Other DOMContentLoaded handlers populate controls and restore the view.

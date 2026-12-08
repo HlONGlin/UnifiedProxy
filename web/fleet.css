@@ -124,3 +124,17 @@
 @media(max-width:900px){.fleet-certificate-toolbar{grid-template-columns:minmax(0,1fr) auto}.fleet-certificate-server{grid-column:1/-1}.fleet-certificate-card-grid{grid-template-columns:1fr}.fleet-certificate-panel-binding{grid-column:auto}.fleet-certificate-list-head{grid-template-columns:1fr}}
 @media(max-width:700px){.fleet-certificate-form-grid{grid-template-columns:1fr}.fleet-certificate-form-wide{grid-column:auto}.fleet-certificate-binding{grid-template-columns:1fr}.fleet-certificate-binding .fleet-certificate-remove{margin:0!important}.fleet-certificate-item{align-items:flex-start;flex-direction:column}.fleet-certificate-actions{width:100%}.fleet-certificate-actions button{flex:1}}
 @media(max-width:600px){.fleet-certificate-toolbar,.fleet-certificate-panel,.fleet-certificate-list-section{padding:16px}.fleet-certificate-toolbar{grid-template-columns:1fr}.fleet-certificate-server-state,.fleet-certificate-refresh{grid-column:auto}.fleet-certificate-refresh{width:100%;margin-bottom:0!important}.fleet-certificate-list{grid-template-columns:1fr}.fleet-certificate-panel-actions>button{width:100%}}
+
+.fleet-plan-links{display:grid;gap:8px;margin:4px 0 14px}
+.fleet-plan-links .fleet-field{margin:0}
+.fleet-plan-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.fleet-plan-actions>.primary-btn,.fleet-plan-actions>.outline-btn{width:auto}
+.fleet-plan-choices{display:grid;gap:8px;max-height:320px;overflow:auto;padding:2px;margin-bottom:8px}
+.fleet-plan-choice{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--hairline);border-radius:var(--rounded-md);background:var(--surface-1);cursor:pointer}
+.fleet-plan-choice:hover{border-color:var(--ink-subtle)}
+.fleet-dialog .fleet-plan-choice input{flex:0 0 18px;width:18px;height:18px;min-height:18px;margin-top:3px;padding:0;accent-color:var(--primary)}
+.fleet-plan-choice:has(input:disabled){cursor:default;color:var(--ink-muted)}
+.fleet-plan-choice span{display:grid;gap:2px;min-width:0}
+.fleet-plan-choice strong,.fleet-plan-choice small{overflow-wrap:anywhere}
+.fleet-plan-choice small{color:var(--ink-muted);font-size:12px}
+@media(max-width:600px){.fleet-plan-actions{grid-template-columns:1fr}.fleet-plan-choices{max-height:240px}}

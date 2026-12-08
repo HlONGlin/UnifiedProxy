@@ -51,7 +51,7 @@ var appVersion = "dev"
 // 这两个阈值 3x-ui 默认是 0（不提醒），UnifiedProxy 一直有"即将到期 / 流量将尽"的橙色角标，
 // 所以给成 7 天 / 1 GB，保持原有观感。
 const (
-	defaultRemarkModel   = "-ie"
+	defaultRemarkModel   = "-i"
 	defaultSessionMaxAge = 360
 	defaultPageSize      = 25
 	defaultExpireDiff    = 7
@@ -616,17 +616,18 @@ type TrafficTotals struct {
 }
 
 type State struct {
-	LegacyMigrations   []legacyMigration       `json:"legacyMigrations,omitempty"`
-	Settings           Settings                `json:"settings"`
-	Inbounds           []Inbound               `json:"inbounds"`
-	Outbounds          []MihomoOutbound        `json:"outbounds,omitempty"`
-	RoutingRules       []MihomoRoutingRule     `json:"routingRules"`
-	MihomoBasics       *MihomoBasics           `json:"mihomoBasics,omitempty"`
-	OutboundTraffic    map[string]TrafficStats `json:"outboundTraffic,omitempty"`
-	WARP               *WarpAccount            `json:"warp,omitempty"`
-	SubscriptionTokens map[string]string       `json:"subscriptionTokens,omitempty"`
-	Traffic            TrafficTotals           `json:"traffic"`
-	UpdatedAt          string                  `json:"updatedAt"`
+	SubscriptionPolicy map[string]subscriptionInboundPolicy `json:"subscriptionPolicy,omitempty"`
+	LegacyMigrations   []legacyMigration                    `json:"legacyMigrations,omitempty"`
+	Settings           Settings                             `json:"settings"`
+	Inbounds           []Inbound                            `json:"inbounds"`
+	Outbounds          []MihomoOutbound                     `json:"outbounds,omitempty"`
+	RoutingRules       []MihomoRoutingRule                  `json:"routingRules"`
+	MihomoBasics       *MihomoBasics                        `json:"mihomoBasics,omitempty"`
+	OutboundTraffic    map[string]TrafficStats              `json:"outboundTraffic,omitempty"`
+	WARP               *WarpAccount                         `json:"warp,omitempty"`
+	SubscriptionTokens map[string]string                    `json:"subscriptionTokens,omitempty"`
+	Traffic            TrafficTotals                        `json:"traffic"`
+	UpdatedAt          string                               `json:"updatedAt"`
 }
 
 type CoreManager struct {
@@ -634,6 +635,7 @@ type CoreManager struct {
 	coreMu             sync.Mutex
 	fleetApplying      bool
 	remote             bool // control-side editors render models without running a local core
+	fleetControl       bool // subscription tokens cover published child nodes as well as local inbounds
 	mu                 sync.Mutex
 	warpMu             sync.Mutex
 	warpClient         *warpClient
@@ -687,7 +689,8 @@ type App struct {
 	clients *ClientMesh
 	cross   *CrossSubscriptionManager
 	// subTemplates holds the subscription templates; nil disables them.
-	subTemplates *SubTemplateManager
+	subTemplates       *SubTemplateManager
+	fleetSubscriptions fleetSubscriptionCache
 	// logins limits failed sign-ins per IP (panel login and device authorization).
 	logins loginLimiter
 	// session is a fixed, non-expiring token for tests that build App directly;
@@ -758,6 +761,7 @@ func RunMode(buildVersion, role string) {
 	}
 	manager := &CoreManager{dataDir: dataDir, panelStarted: time.Now(), connectionStats: map[string]connectionSample{}, enforcedClients: map[string]bool{}}
 	manager.remote = role == "control"
+	manager.fleetControl = manager.remote
 	if err := manager.load(); err != nil {
 		// Never serve with a zero State: it listens on :80 with an empty
 		// username and password and an empty Mihomo config.
@@ -1201,7 +1205,7 @@ func (a *App) handleStatic(w http.ResponseWriter, r *http.Request) {
 	} else if strings.HasSuffix(name, ".woff2") {
 		contentType = "font/woff2"
 	}
-	a.serveEmbedded(w, "web/"+name, contentType)
+	a.servePanelAsset(w, r, "web/"+name, contentType)
 }
 
 func (a *App) handleMedia(w http.ResponseWriter, r *http.Request) {
@@ -1220,7 +1224,7 @@ func (a *App) handleMedia(w http.ResponseWriter, r *http.Request) {
 	} else if strings.HasSuffix(name, ".ico") {
 		contentType = "image/x-icon"
 	}
-	a.serveEmbedded(w, "web/media/"+name, contentType)
+	a.servePanelAsset(w, r, "web/media/"+name, contentType)
 }
 
 // serveLocalizedPage 和 serveEmbedded 一样吐 embed 里的页面，只是顺手把面板设置里的
@@ -1231,12 +1235,12 @@ func (a *App) serveLocalizedPage(w http.ResponseWriter, name string) {
 }
 
 func (a *App) serveWorkspacePage(w http.ResponseWriter, name, workspace, nodeID string) {
-	page, err := webFS.ReadFile(name)
-	if err != nil {
+	page, ok := panelPageSource(name)
+	if !ok {
 		http.NotFound(w, nil)
 		return
 	}
-	text := strings.Replace(string(page), `data-default-language="zh-CN"`, `data-default-language="`+a.lang()+`"`, 1)
+	text := strings.Replace(page, `data-default-language="zh-CN"`, `data-default-language="`+a.lang()+`"`, 1)
 	if a.role != "" {
 		text = strings.Replace(text, "<html ", `<html data-fleet-role="`+a.role+`" data-workspace="`+workspace+`" data-node-id="`+nodeID+`" `, 1)
 	}
@@ -1664,7 +1668,7 @@ func logging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		next.ServeHTTP(w, r)
-		if r.URL.Path != "/api/state" {
+		if r.URL.Path != "/api/state" && !strings.HasPrefix(r.URL.Path, subscriptionPlanPrefix) {
 			log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
 		}
 	})
@@ -1796,6 +1800,9 @@ func (m *CoreManager) load() error {
 		m.state.Settings.TrafficDiff = fallback.TrafficDiff
 		m.state.Settings.TimeLocation = fallback.TimeLocation
 		m.state.Settings.Language = fallback.Language
+		settingsMigrated = true
+	} else if model, err := normalizeRemarkModel(m.state.Settings.RemarkModel); err == nil && model != m.state.Settings.RemarkModel {
+		m.state.Settings.RemarkModel = model
 		settingsMigrated = true
 	}
 	migrated := m.migrateStateLocked() || settingsMigrated
@@ -2114,13 +2121,12 @@ func normalizeIPInfoToken(value string) (string, error) {
 	return value, nil
 }
 
-// 3x-ui 的备注分隔符清单，顺序也保持一致（下拉框按这个顺序渲染）。
+// 3x-ui 的备注分隔符清单，用于兼容已保存的设置。
 var remarkSeparators = []string{" ", "-", "_", "@", ":", "~", "|", ",", ".", "/"}
 
 var supportedLanguages = []string{"zh-CN", "zh-TW", "en", "ja", "ru", "fa", "vi", "es", "tr", "uk", "pt-BR"}
 
-// normalizeRemarkModel 校验备注模板串：首字符是分隔符，后面跟着去重后的标签字符。
-// UnifiedProxy 只做 Inbound(i) + Email(e)，没有 3x-ui 的 Other(o)。
+// normalizeRemarkModel 保留入站标签 i，兼容旧设置中的用户名标签 e。
 func normalizeRemarkModel(model string) (string, error) {
 	if model == "" {
 		return defaultRemarkModel, nil
@@ -2130,16 +2136,21 @@ func normalizeRemarkModel(model string) (string, error) {
 	if !containsString(remarkSeparators, separator) {
 		return "", fmt.Errorf("备注分隔符无效")
 	}
-	tokens := ""
+	includeInbound := false
 	for _, token := range runes[1:] {
-		if token != 'i' && token != 'e' {
+		switch token {
+		case 'i':
+			includeInbound = true
+		case 'e':
+			// 已有版本将用户名作为备注的一部分，读取旧模板时忽略该字段。
+		default:
 			return "", fmt.Errorf("备注模板只支持 Inbound 和 Email 两个标签")
 		}
-		if !strings.ContainsRune(tokens, token) {
-			tokens += string(token)
-		}
 	}
-	return separator + tokens, nil
+	if includeInbound {
+		return separator + "i", nil
+	}
+	return separator, nil
 }
 
 // resolveTimeLocation 把设置里的时区名解析成 *time.Location，空值和 "Local" 都用本机时区。

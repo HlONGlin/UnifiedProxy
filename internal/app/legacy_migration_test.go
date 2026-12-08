@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ import (
 
 func TestLegacyRealApplySeedsSurviveRefreshResetAndZip(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fixture-core")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
 	cmd := exec.Command("go", "build", "-o", binary, "./internal/app/testdata/fleetcore")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(err, string(output))

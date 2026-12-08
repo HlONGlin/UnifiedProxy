@@ -60,6 +60,13 @@ type subscriptionSnapshot struct {
 	Template *compiledSubTemplate
 	// RequestURL is the URL the client fetched, for managed-config headers.
 	RequestURL string
+	Plan       *subscriptionPlanSummary
+}
+
+type subscriptionPlanSummary struct {
+	Up, Down, Legacy, Total uint64
+	Expiry                  int64
+	Status                  string
 }
 
 type subscriptionClient struct {
@@ -169,7 +176,7 @@ func (m *CoreManager) ensureSubscriptionTokensLocked(clients []Client) error {
 }
 
 func (m *CoreManager) pruneSubscriptionTokensLocked(inbounds []Inbound) {
-	if len(m.state.SubscriptionTokens) == 0 {
+	if m.fleetControl || len(m.state.SubscriptionTokens) == 0 {
 		return
 	}
 	active := map[string]bool{}
@@ -475,6 +482,10 @@ func (a *App) subscriptionSnapshot(path string) (subscriptionSnapshot, subscript
 var subscriptionFontName = regexp.MustCompile(`^[a-z0-9-]+\.woff2$`)
 
 func (a *App) handleSubscriptionRequest(w http.ResponseWriter, r *http.Request) bool {
+	if strings.HasPrefix(r.URL.Path, subscriptionPlanPrefix) {
+		a.handleSubscriptionPlanPublic(w, r)
+		return true
+	}
 	if a.handleLegacySubscription(w, r) {
 		return true
 	}
@@ -598,11 +609,18 @@ func subscriptionUserinfo(up, down, total uint64, expiry int64) string {
 
 func setSubscriptionHeaders(w http.ResponseWriter, snapshot subscriptionSnapshot) {
 	up, down, total, expiry, _ := aggregateSubscriptionStats(snapshot.Clients)
+	if plan := snapshot.Plan; plan != nil {
+		up, down, total, expiry = plan.Up, plan.Down+plan.Legacy, plan.Total, plan.Expiry
+	}
 	w.Header().Set("Subscription-Userinfo", subscriptionUserinfo(up, down, total, expiry))
 	w.Header().Set("Profile-Title", "base64:"+base64.StdEncoding.EncodeToString([]byte(snapshot.Username)))
 	w.Header().Set("Profile-Update-Interval", "24")
 	w.Header().Set("Cache-Control", "no-store")
-	if legacy := subscriptionLegacyBytes(snapshot.Clients); legacy > 0 {
+	legacy := subscriptionLegacyBytes(snapshot.Clients)
+	if snapshot.Plan != nil {
+		legacy = snapshot.Plan.Legacy
+	}
+	if legacy > 0 {
 		w.Header().Set("X-UnifiedProxy-Legacy-Combined", fmt.Sprint(legacy))
 	}
 }
@@ -649,12 +667,16 @@ func renderSubscriptionPage(w http.ResponseWriter, r *http.Request, snapshot sub
 
 func renderSubscriptionPageAt(w http.ResponseWriter, r *http.Request, snapshot subscriptionSnapshot, nodes []subscriptionNode, subscriptionURL, clashURL string) error {
 	up, down, total, expiry, lastOnline := aggregateSubscriptionStats(snapshot.Clients)
+	legacy := subscriptionLegacyBytes(snapshot.Clients)
 	status := "Unlimited"
 	if total > 0 || expiry > 0 {
 		status = "Active"
 	}
 	if expiry > 0 && expiry <= time.Now().UnixMilli() {
 		status = "Expired"
+	}
+	if plan := snapshot.Plan; plan != nil {
+		up, down, total, expiry, legacy, status = plan.Up, plan.Down, plan.Total, plan.Expiry, plan.Legacy, plan.Status
 	}
 	data := subscriptionPageData{
 		Token: snapshot.Token, Username: snapshot.Username,
@@ -667,7 +689,7 @@ func renderSubscriptionPageAt(w http.ResponseWriter, r *http.Request, snapshot s
 		UITheme:         normalizeUITheme(snapshot.Settings.UITheme),
 		DefaultLanguage: settingsLanguage(snapshot.Settings),
 		Status:          status, Downloaded: formatSubscriptionBytes(down), Uploaded: formatSubscriptionBytes(up),
-		Usage: formatSubscriptionBytes(up + down + subscriptionLegacyBytes(snapshot.Clients)), Total: "∞", LastOnline: lastOnline, Expiry: "No expiry", Nodes: nodes, LegacyCombined: formatSubscriptionBytes(subscriptionLegacyBytes(snapshot.Clients)),
+		Usage: formatSubscriptionBytes(up + down + legacy), Total: "∞", LastOnline: lastOnline, Expiry: "No expiry", Nodes: nodes, LegacyCombined: formatSubscriptionBytes(legacy),
 	}
 	if !data.ClashEnabled {
 		data.ClashURL = ""
@@ -756,7 +778,7 @@ func subscriptionLinks(snapshot subscriptionSnapshot, server string) []subscript
 			itemServer = item.Server
 		}
 		if link := subscriptionShareURL(item.Inbound, item.Client, itemServer); link != "" {
-			nodes = append(nodes, subscriptionNode{Name: subscriptionNodeName(item.Inbound, item.Client), URL: link})
+			nodes = append(nodes, subscriptionNode{Name: subscriptionNodeName(item.Inbound), URL: link})
 		}
 	}
 	nodes = append(nodes, fleetSidecarLinks(snapshot, server)...)
@@ -764,8 +786,26 @@ func subscriptionLinks(snapshot subscriptionSnapshot, server string) []subscript
 	return nodes
 }
 
-func subscriptionNodeName(inbound Inbound, client Client) string {
-	return strings.Trim(strings.TrimSpace(valueOr(inbound.Notes, inbound.Name))+"-"+strings.TrimSpace(valueOr(client.Name, client.Username)), "-")
+func subscriptionNodeName(inbound Inbound) string {
+	if name := valueOr(strings.TrimSpace(inbound.Notes), strings.TrimSpace(inbound.Name)); name != "" {
+		return name
+	}
+	return fmt.Sprintf("%s-%d", valueOr(inbound.Type, "node"), inbound.Port)
+}
+
+func uniqueSubscriptionName(base string, used map[string]int) string {
+	if used[base] == 0 {
+		used[base] = 1
+		return base
+	}
+	for index := used[base] + 1; ; index++ {
+		name := fmt.Sprintf("%s %d", base, index)
+		if used[name] == 0 {
+			used[name] = 1
+			used[base] = index
+			return name
+		}
+	}
 }
 
 func subscriptionUnsupported(inbound Inbound) bool {
@@ -778,7 +818,8 @@ func subscriptionShareURL(inbound Inbound, client Client, server string) string 
 	if subscriptionUnsupported(inbound) {
 		return ""
 	}
-	port, name := inbound.Port, url.QueryEscape(subscriptionNodeName(inbound, client))
+	label := subscriptionNodeName(inbound)
+	port, name := inbound.Port, url.QueryEscape(label)
 	password, uuid := client.Password, client.UUID
 	switch inbound.Type {
 	case "shadowsocks":
@@ -805,7 +846,7 @@ func subscriptionShareURL(inbound Inbound, client Client, server string) string 
 		if inbound.Mekya.Enabled {
 			return ""
 		}
-		config := map[string]any{"v": "2", "ps": subscriptionNodeName(inbound, client), "add": server, "port": fmt.Sprint(port), "id": uuid, "aid": fmt.Sprint(client.AlterID), "scy": "auto", "net": valueOr(inbound.Network, "tcp"), "type": "none", "host": inbound.Host, "path": inbound.WSPath, "tls": "", "sni": ""}
+		config := map[string]any{"v": "2", "ps": label, "add": server, "port": fmt.Sprint(port), "id": uuid, "aid": fmt.Sprint(client.AlterID), "scy": "auto", "net": valueOr(inbound.Network, "tcp"), "type": "none", "host": inbound.Host, "path": inbound.WSPath, "tls": "", "sni": ""}
 		if inbound.GRPCServiceName != "" {
 			config["net"], config["path"], config["type"] = "grpc", inbound.GRPCServiceName, "gun"
 		}
@@ -862,7 +903,7 @@ func subscriptionShareURL(inbound Inbound, client Client, server string) string 
 	case "http":
 		return fmt.Sprintf("http://%s:%s@%s:%d#%s", url.QueryEscape(subscriptionUsername(client)), url.QueryEscape(password), server, port, name)
 	case "mieru":
-		values := url.Values{"port": {fmt.Sprint(port)}, "protocol": {strings.ToUpper(valueOr(inbound.Mieru.Transport, "TCP"))}, "profile": {subscriptionNodeName(inbound, client)}}
+		values := url.Values{"port": {fmt.Sprint(port)}, "protocol": {strings.ToUpper(valueOr(inbound.Mieru.Transport, "TCP"))}, "profile": {label}}
 		return fmt.Sprintf("mierus://%s:%s@%s?%s#%s", url.QueryEscape(subscriptionUsername(client)), url.QueryEscape(password), server, values.Encode(), name)
 	}
 	return ""
@@ -890,12 +931,11 @@ func firstListValue(value string) string {
 }
 
 // subscriptionProxies renders every usable client as a clash/mihomo proxy map
-// with deduplicated names. All client-specific producers (clash YAML, sing-box
-// JSON, Surge/Loon/QX ini lines, Stash/Egern YAML) start from this shared list
+// with deduplicated names. Clash YAML, Surge/Loon/QX ini lines, and Stash/Egern
+// YAML start from this shared list
 // so protocol support and field extraction stay in subscriptionProxy.
 func subscriptionProxies(snapshot subscriptionSnapshot, server string) []map[string]any {
 	proxies := make([]map[string]any, 0)
-	usedNames := map[string]int{}
 	now := time.Now().UnixMilli()
 	for _, item := range snapshot.Clients {
 		if inboundDepleted(item.Inbound, now) || clientDepleted(item.Client, now) {
@@ -909,15 +949,14 @@ func subscriptionProxies(snapshot subscriptionSnapshot, server string) []map[str
 		if proxy == nil {
 			continue
 		}
-		name := proxy["name"].(string)
-		usedNames[name]++
-		if usedNames[name] > 1 {
-			name = fmt.Sprintf("%s %d", name, usedNames[name])
-			proxy["name"] = name
-		}
 		proxies = append(proxies, proxy)
 	}
-	return append(proxies, fleetSidecarProxies(snapshot, server)...)
+	proxies = append(proxies, fleetSidecarProxies(snapshot, server)...)
+	usedNames := map[string]int{"DIRECT": 1, "REJECT": 1, "PROXY": 1, "GLOBAL": 1}
+	for _, proxy := range proxies {
+		proxy["name"] = uniqueSubscriptionName(proxy["name"].(string), usedNames)
+	}
+	return proxies
 }
 
 func buildMihomoSubscription(snapshot subscriptionSnapshot, server string) ([]byte, error) {
@@ -940,7 +979,7 @@ func subscriptionProxy(inbound Inbound, client Client, server string) map[string
 	if subscriptionUnsupported(inbound) {
 		return nil
 	}
-	proxy := map[string]any{"name": subscriptionNodeName(inbound, client), "server": server, "port": inbound.Port}
+	proxy := map[string]any{"name": subscriptionNodeName(inbound), "server": server, "port": inbound.Port}
 	switch inbound.Type {
 	case "shadowsocks":
 		proxy["type"], proxy["cipher"], proxy["password"], proxy["udp"] = "ss", valueOr(inbound.Cipher, "2022-blake3-aes-256-gcm"), client.Password, inbound.UDP

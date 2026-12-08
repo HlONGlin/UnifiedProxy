@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,7 +170,11 @@ func (a *App) initializeFleet(ctx context.Context, dir string) error {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		if err := a.refreshFleetSubscriptions(); err != nil {
+			log.Printf("refresh fleet subscription tokens: %v", err)
+		}
 		go a.renewFleetCertificates(ctx)
+		go a.superviseSubscriptionPlans(ctx)
 		return nil
 	}
 	if _, err := agent.LoadConfig(dir); errors.Is(err, os.ErrNotExist) {

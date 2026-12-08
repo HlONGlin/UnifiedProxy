@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -120,6 +122,10 @@ func clone[T any](v T) T {
 func (s *Store) change(fn func(*diskState) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.changeLocked(fn)
+}
+
+func (s *Store) changeLocked(fn func(*diskState) error) error {
 	next := clone(s.disk)
 	if err := fn(&next); err != nil {
 		return err
@@ -397,6 +403,22 @@ func (s *Store) Node(id string) *Node {
 	defer s.mu.Unlock()
 	return clone(s.disk.Nodes[id])
 }
+
+// nodeIdentity returns only the data needed for transport authentication and
+// acknowledgments. Traffic snapshots and published models can be large.
+func (s *Store) nodeIdentity(id string) *Node {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	node := s.disk.Nodes[id]
+	if node == nil {
+		return nil
+	}
+	identity := &Node{ID: node.ID, PublicKey: node.PublicKey, Revoked: node.Revoked}
+	if node.Desired != nil {
+		identity.Desired = &fleet.DesiredState{Revision: node.Desired.Revision, Digest: node.Desired.Digest}
+	}
+	return identity
+}
 func (s *Store) Nodes() []*Node {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -407,6 +429,41 @@ func (s *Store) Nodes() []*Node {
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
+
+// SubscriptionNode is the subset of a published node used to render subscriptions.
+// Model and Sidecars are supplied only when the caller has not cached the digest.
+type SubscriptionNode struct {
+	ID, Name, Address, Digest string
+	Model                     json.RawMessage
+	Sidecars                  []fleet.Sidecar
+	Traffic                   map[string]fleet.Usage
+	Applied                   bool
+}
+
+func (s *Store) SubscriptionNodes(cachedDigests map[string]string) []SubscriptionNode {
+	s.mu.Lock()
+	out := make([]SubscriptionNode, 0, len(s.disk.Nodes))
+	for _, node := range s.disk.Nodes {
+		desired := node.Desired
+		if node.Revoked || desired == nil {
+			continue
+		}
+		view := SubscriptionNode{
+			ID: node.ID, Name: node.Name, Address: node.EffectiveAddress(), Digest: desired.Digest,
+			Traffic: maps.Clone(node.Status.Traffic),
+			Applied: node.Status.Revision == desired.Revision && node.Status.Digest == desired.Digest,
+		}
+		if desired.Digest == "" || cachedDigests[node.ID] != desired.Digest {
+			view.Model = slices.Clone(desired.Model)
+			view.Sidecars = slices.Clone(desired.Sidecars)
+		}
+		out = append(out, view)
+	}
+	s.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
 func (s *Store) Tasks() []*fleet.Task {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -670,12 +727,33 @@ func (s *Store) Heartbeat(id, publicIP, key string) error {
 
 // Claim persists a lease before handing out a task, including after restarts.
 func (s *Store) Claim(id string, now time.Time, key ...string) ([]fleet.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := checkIdentity(s.disk.Nodes[id], key); err != nil {
+		return nil, err
+	}
 	out := []fleet.Task{}
-	err := s.change(func(d *diskState) error {
-		n := d.Nodes[id]
-		if err := checkIdentity(n, key); err != nil {
-			return err
+	work := false
+	for _, task := range s.disk.Tasks {
+		if task.NodeID == id && (task.Status == "pending" || task.Status == "leased" &&
+			(!now.Before(task.ExpiresAt) || !now.Before(task.LeaseUntil))) {
+			work = true
+			break
 		}
+	}
+	if !work {
+		for _, rollout := range s.disk.Rollouts {
+			if rollout.Status == "canary" || rollout.Status == "running" {
+				work = true
+				break
+			}
+		}
+	}
+	if !work {
+		return out, nil
+	}
+	err := s.changeLocked(func(d *diskState) error {
+		n := d.Nodes[id]
 		ordered := make([]*fleet.Task, 0)
 		for _, t := range d.Tasks {
 			if t.NodeID == id {

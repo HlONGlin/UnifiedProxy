@@ -174,8 +174,8 @@ func TestEveryAdditionalLocaleCoversTheFullUICatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Index(string(index), "static/i18n-locales.js") > strings.Index(string(index), "static/i18n.js") {
-		t.Fatal("the generated locales must load before i18n.js")
+	if strings.Contains(string(index), "static/i18n-locales.js") || !strings.Contains(string(index), "static/i18n.js") {
+		t.Fatal("the panel must load the active locale through i18n.js")
 	}
 }
 

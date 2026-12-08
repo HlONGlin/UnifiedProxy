@@ -450,7 +450,7 @@ func crossSubscriptionLinks(snapshot subscriptionSnapshot, server string) []subs
 			itemServer = item.Server
 		}
 		if link := subscriptionShareURL(item.Inbound, item.Client, itemServer); link != "" {
-			nodes = append(nodes, subscriptionNode{Name: subscriptionNodeName(item.Inbound, item.Client), URL: link})
+			nodes = append(nodes, subscriptionNode{Name: subscriptionNodeName(item.Inbound), URL: link})
 		}
 	}
 	return nodes
