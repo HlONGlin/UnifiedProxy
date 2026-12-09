@@ -54,6 +54,13 @@ type clientRequest struct {
 	Client    Client `json:"client"`
 }
 
+type coreTrafficRate struct {
+	Up        uint64 `json:"up"`
+	Down      uint64 `json:"down"`
+	UpTotal   uint64 `json:"upTotal"`
+	DownTotal uint64 `json:"downTotal"`
+}
+
 func (m *CoreManager) monitorTraffic() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -163,6 +170,12 @@ func (m *CoreManager) applyTrafficSnapshot(snapshot any) {
 	}
 	globalUploadDelta := counterDelta(coreUpload, m.coreUploadSample)
 	globalDownloadDelta := counterDelta(coreDownload, m.coreDownloadSample)
+	rate := coreTrafficRate{UpTotal: coreUpload, DownTotal: coreDownload}
+	if elapsed := now.Sub(m.coreTrafficSample).Seconds(); !m.coreTrafficSample.IsZero() && elapsed > 0 {
+		rate.Up = uint64(float64(globalUploadDelta) / elapsed)
+		rate.Down = uint64(float64(globalDownloadDelta) / elapsed)
+	}
+	m.coreTrafficRate, m.coreTrafficSample = rate, now
 	m.coreUploadSample, m.coreDownloadSample = coreUpload, coreDownload
 	if globalUploadDelta > 0 || globalDownloadDelta > 0 {
 		m.state.Traffic.Up += globalUploadDelta
@@ -429,7 +442,7 @@ func (a *App) handleClients(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var input clientRequest
 		if err := decodeJSON(r, &input); err != nil {
-			writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr("客户端数据无效")})
+			writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr(jsonFieldError("客户端数据无效", err))})
 			return
 		}
 		if err := a.manager.saveClient(input.InboundID, input.Client); err != nil {

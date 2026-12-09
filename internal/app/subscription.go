@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"net"
@@ -211,46 +212,54 @@ func (a *App) handleSubscriptionToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr("Username 不能为空")})
 		return
 	}
-	a.manager.mu.Lock()
-	defer a.manager.mu.Unlock()
-	found := a.fleet != nil && a.manager.state.SubscriptionTokens[username] != ""
-	for _, client := range allStateClients(a.manager.state.Inbounds) {
+	token, status, err := a.manager.rotateSubscriptionToken(username, a.fleet != nil)
+	if err != nil {
+		writeJSON(w, status, apiResponse{Message: a.tr(err.Error())})
+		return
+	}
+	writeJSON(w, http.StatusOK, apiResponse{OK: true, Data: map[string]string{"username": username, "token": token}})
+}
+
+func (m *CoreManager) rotateSubscriptionToken(username string, fleetControl bool) (string, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	found := fleetControl && m.state.SubscriptionTokens[username] != ""
+	for _, client := range allStateClients(m.state.Inbounds) {
 		if subscriptionUsername(client) == username {
 			found = true
 			break
 		}
 	}
 	if !found {
-		writeJSON(w, http.StatusNotFound, apiResponse{Message: a.tr("Username 不存在")})
-		return
+		return "", http.StatusNotFound, errors.New("Username 不存在")
 	}
-	if a.manager.state.SubscriptionTokens == nil {
-		a.manager.state.SubscriptionTokens = map[string]string{}
-	}
-	used := map[string]bool{}
-	for name, token := range a.manager.state.SubscriptionTokens {
-		if name != username {
-			used[token] = true
-		}
+	previous := m.state.SubscriptionTokens
+	used := make(map[string]bool, len(previous))
+	for _, token := range previous {
+		used[token] = true
 	}
 	var token string
 	for {
 		generated, err := randomSubscriptionToken()
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, apiResponse{Message: a.tr(err.Error())})
-			return
+			return "", http.StatusInternalServerError, err
 		}
 		if !used[generated] {
 			token = generated
 			break
 		}
 	}
-	a.manager.state.SubscriptionTokens[username] = token
-	if err := a.manager.saveLocked(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, apiResponse{Message: a.tr(err.Error())})
-		return
+	tokens := make(map[string]string, len(previous)+1)
+	for name, previousToken := range previous {
+		tokens[name] = previousToken
 	}
-	writeJSON(w, http.StatusOK, apiResponse{OK: true, Data: map[string]string{"username": username, "token": token}})
+	tokens[username] = token
+	m.state.SubscriptionTokens = tokens
+	if err := m.saveLocked(); err != nil {
+		m.state.SubscriptionTokens = previous
+		return "", http.StatusInternalServerError, err
+	}
+	return token, http.StatusOK, nil
 }
 
 func (a *App) handleNewSubscriptionPath(w http.ResponseWriter, r *http.Request) {
@@ -568,7 +577,7 @@ func (a *App) respondSubscription(w http.ResponseWriter, r *http.Request, snapsh
 	case subscriptionFormatSurge, subscriptionFormatSurgeMac, subscriptionFormatSurfboard, subscriptionFormatLoon, subscriptionFormatQX, subscriptionFormatStash, subscriptionFormatEgern:
 		data, contentType, err := buildClientSubscription(snapshot, server, format)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			http.Error(w, translateMessage(err.Error(), settingsLanguage(snapshot.Settings)), http.StatusBadRequest)
 			return
 		}
 		setSubscriptionHeaders(w, snapshot)

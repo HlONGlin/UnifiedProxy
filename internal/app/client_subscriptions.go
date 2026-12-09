@@ -65,9 +65,18 @@ func buildLineSubscription(snapshot subscriptionSnapshot, server, label string, 
 		}
 	}
 	if len(lines) == 0 {
-		return nil, fmt.Errorf("此用户没有 %s 可用节点", label)
+		return nil, noClientSubscriptionNodes(label)
 	}
 	return []byte(strings.Join(lines, "\n") + "\n"), nil
+}
+
+func noClientSubscriptionNodes(label string) error {
+	switch label {
+	case "Surge", "Surge Mac", "Surfboard":
+		return fmt.Errorf("此用户没有可用节点")
+	default:
+		return fmt.Errorf("此用户没有 %s 可用节点", label)
+	}
 }
 
 // ---- proxy map 访问小工具（clash 键名） ----
@@ -413,7 +422,7 @@ func buildSurgeMacSubscription(snapshot subscriptionSnapshot, server string) ([]
 		lines = append(lines, node.Line)
 	}
 	if len(lines) == 0 {
-		return nil, fmt.Errorf("此用户没有 Surge Mac 可用节点")
+		return nil, noClientSubscriptionNodes("Surge Mac")
 	}
 	return []byte(strings.Join(lines, "\n") + "\n"), nil
 }
@@ -1241,7 +1250,7 @@ func buildTemplateClientSubscription(snapshot subscriptionSnapshot, server strin
 	template := snapshot.Template
 	ini := func(label string, nodes []clientNode, dialect iniDialect) ([]byte, string, error) {
 		if len(nodes) == 0 {
-			return nil, "", fmt.Errorf("此用户没有 %s 可用节点", label)
+			return nil, "", noClientSubscriptionNodes(label)
 		}
 		return renderIniTemplate(template, nodes, dialect, snapshot.RequestURL), clientSubscriptionTextContentType, nil
 	}

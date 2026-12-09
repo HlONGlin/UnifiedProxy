@@ -17,7 +17,7 @@
 </head>
 <body class="login-page">
 
-  <main class="login-card"><aside class="login-identity"><img src="media/unifiedproxy.svg" width="48" height="48" alt="UnifiedProxy"><strong>UnifiedProxy</strong><span>Mihomo · Fleet</span><div class="identity-lines" aria-hidden="true"><i></i><i></i><i></i></div></aside><section class="login-fields">
+  <main class="login-card"><aside class="login-identity"><img src="media/unifiedproxy.svg" width="48" height="48" alt="UnifiedProxy"><strong>UnifiedProxy</strong><span>Mihomo · <span id="login-role" data-i18n="role.standalone">单机</span></span><div class="identity-lines" aria-hidden="true"><i></i><i></i><i></i></div></aside><section class="login-fields">
 
     <button class="settings-button" id="settings-button" type="button" aria-label="面板设置" aria-expanded="false">
       <svg class="sf-symbol" aria-hidden="true"><use href="#sf-setting"></use></svg>
@@ -75,17 +75,17 @@
     const passwordToggle = document.getElementById('password-toggle');
     const loginButton = document.getElementById('login-button');
     const messages = {
-      'zh-CN': { pageTitle:'UnifiedProxy | 登录', hello:'你好', title:'欢迎', username:'用户名', password:'密码', login:'登录', logging:'登录中…', settings:'面板设置', dark:'暗色', ultra:'超暗色', language:'语言', show:'显示密码', hide:'隐藏密码', failed:'登录失败', languageFailed:'语言设置保存失败' },
-      'zh-TW': { pageTitle:'UnifiedProxy | 登入', hello:'你好', title:'歡迎', username:'使用者名稱', password:'密碼', login:'登入', logging:'登入中…', settings:'面板設定', dark:'深色', ultra:'極暗', language:'語言', show:'顯示密碼', hide:'隱藏密碼', failed:'登入失敗', languageFailed:'語言設定儲存失敗' },
-      en: { pageTitle:'UnifiedProxy | Log In', hello:'Hello', title:'Welcome', username:'Username', password:'Password', login:'Log In', logging:'Logging in…', settings:'Panel Settings', dark:'Dark', ultra:'Ultra Dark', language:'Language', show:'Show password', hide:'Hide password', failed:'Login failed', languageFailed:'Failed to save the language setting' },
-      ja: { pageTitle:'UnifiedProxy | ログイン', hello:'こんにちは', title:'ようこそ', username:'ユーザー名', password:'パスワード', login:'ログイン', logging:'ログイン中…', settings:'パネル設定', dark:'ダーク', ultra:'ウルトラダーク', language:'言語', show:'パスワードを表示', hide:'パスワードを非表示', failed:'ログイン失敗', languageFailed:'言語設定の保存に失敗しました' },
-      ru: { pageTitle:'UnifiedProxy | Вход', hello:'Здравствуйте', title:'Добро пожаловать', username:'Имя пользователя', password:'Пароль', login:'Войти', logging:'Вход…', settings:'Настройки панели', dark:'Тёмная', ultra:'Очень тёмная', language:'Язык', show:'Показать пароль', hide:'Скрыть пароль', failed:'Ошибка входа', languageFailed:'Не удалось сохранить язык' },
-      fa: { pageTitle:'UnifiedProxy | ورود', hello:'سلام', title:'خوش آمدید', username:'نام کاربری', password:'گذرواژه', login:'ورود', logging:'در حال ورود…', settings:'تنظیمات پنل', dark:'تیره', ultra:'تیرهٔ کامل', language:'زبان', show:'نمایش گذرواژه', hide:'پنهان کردن گذرواژه', failed:'ورود ناموفق بود', languageFailed:'ذخیره زبان ناموفق بود' },
-      vi: { pageTitle:'UnifiedProxy | Đăng nhập', hello:'Xin chào', title:'Chào mừng', username:'Tên người dùng', password:'Mật khẩu', login:'Đăng nhập', logging:'Đang đăng nhập…', settings:'Cài đặt bảng điều khiển', dark:'Tối', ultra:'Tối sâu', language:'Ngôn ngữ', show:'Hiện mật khẩu', hide:'Ẩn mật khẩu', failed:'Đăng nhập thất bại', languageFailed:'Không thể lưu ngôn ngữ' },
-      es: { pageTitle:'UnifiedProxy | Iniciar sesión', hello:'Hola', title:'Bienvenido', username:'Usuario', password:'Contraseña', login:'Iniciar sesión', logging:'Iniciando sesión…', settings:'Ajustes del panel', dark:'Oscuro', ultra:'Muy oscuro', language:'Idioma', show:'Mostrar contraseña', hide:'Ocultar contraseña', failed:'Error de inicio de sesión', languageFailed:'No se pudo guardar el idioma' },
-      tr: { pageTitle:'UnifiedProxy | Giriş', hello:'Merhaba', title:'Hoş geldiniz', username:'Kullanıcı adı', password:'Parola', login:'Giriş yap', logging:'Giriş yapılıyor…', settings:'Panel Ayarları', dark:'Koyu', ultra:'Çok Koyu', language:'Dil', show:'Parolayı göster', hide:'Parolayı gizle', failed:'Giriş başarısız', languageFailed:'Dil ayarı kaydedilemedi' },
-      uk: { pageTitle:'UnifiedProxy | Вхід', hello:'Привіт', title:'Ласкаво просимо', username:"Ім'я користувача", password:'Пароль', login:'Увійти', logging:'Вхід…', settings:'Налаштування панелі', dark:'Темна', ultra:'Дуже темна', language:'Мова', show:'Показати пароль', hide:'Приховати пароль', failed:'Помилка входу', languageFailed:'Не вдалося зберегти мову' },
-      'pt-BR': { pageTitle:'UnifiedProxy | Entrar', hello:'Olá', title:'Bem-vindo', username:'Nome de Usuário', password:'Senha', login:'Entrar', logging:'Entrando…', settings:'Configurações do Painel', dark:'Escuro', ultra:'Muito Escuro', language:'Idioma', show:'Mostrar senha', hide:'Ocultar senha', failed:'Falha no login', languageFailed:'Falha ao salvar a configuração de idioma' }
+      'zh-CN': { roles:{"role.standalone":"单机","role.node":"Agent 节点","role.control":"控制端"}, pageTitle:'UnifiedProxy | 登录', hello:'你好', title:'欢迎', username:'用户名', password:'密码', login:'登录', logging:'登录中…', settings:'面板设置', dark:'暗色', ultra:'超暗色', language:'语言', show:'显示密码', hide:'隐藏密码', failed:'登录失败', languageFailed:'语言设置保存失败' },
+      'zh-TW': { roles:{"role.standalone":"單機","role.node":"Agent 節點","role.control":"控制端"}, pageTitle:'UnifiedProxy | 登入', hello:'你好', title:'歡迎', username:'使用者名稱', password:'密碼', login:'登入', logging:'登入中…', settings:'面板設定', dark:'深色', ultra:'極暗', language:'語言', show:'顯示密碼', hide:'隱藏密碼', failed:'登入失敗', languageFailed:'語言設定儲存失敗' },
+      en: { roles:{"role.standalone":"Standalone","role.node":"Agent Node","role.control":"Control Panel"}, pageTitle:'UnifiedProxy | Log In', hello:'Hello', title:'Welcome', username:'Username', password:'Password', login:'Log In', logging:'Logging in…', settings:'Panel Settings', dark:'Dark', ultra:'Ultra Dark', language:'Language', show:'Show password', hide:'Hide password', failed:'Login failed', languageFailed:'Failed to save the language setting' },
+      ja: { roles:{"role.standalone":"スタンドアロン","role.node":"エージェントノード","role.control":"コントロールパネル"}, pageTitle:'UnifiedProxy | ログイン', hello:'こんにちは', title:'ようこそ', username:'ユーザー名', password:'パスワード', login:'ログイン', logging:'ログイン中…', settings:'パネル設定', dark:'ダーク', ultra:'ウルトラダーク', language:'言語', show:'パスワードを表示', hide:'パスワードを非表示', failed:'ログイン失敗', languageFailed:'言語設定の保存に失敗しました' },
+      ru: { roles:{"role.standalone":"Автономный режим","role.node":"Агентский узел","role.control":"Панель управления"}, pageTitle:'UnifiedProxy | Вход', hello:'Здравствуйте', title:'Добро пожаловать', username:'Имя пользователя', password:'Пароль', login:'Войти', logging:'Вход…', settings:'Настройки панели', dark:'Тёмная', ultra:'Очень тёмная', language:'Язык', show:'Показать пароль', hide:'Скрыть пароль', failed:'Ошибка входа', languageFailed:'Не удалось сохранить язык' },
+      fa: { roles:{"role.standalone":"مستقل","role.node":"گره عامل","role.control":"پنل کنترل"}, pageTitle:'UnifiedProxy | ورود', hello:'سلام', title:'خوش آمدید', username:'نام کاربری', password:'گذرواژه', login:'ورود', logging:'در حال ورود…', settings:'تنظیمات پنل', dark:'تیره', ultra:'تیرهٔ کامل', language:'زبان', show:'نمایش گذرواژه', hide:'پنهان کردن گذرواژه', failed:'ورود ناموفق بود', languageFailed:'ذخیره زبان ناموفق بود' },
+      vi: { roles:{"role.standalone":"Độc lập","role.node":"Nút tác nhân","role.control":"Bảng điều khiển trung tâm"}, pageTitle:'UnifiedProxy | Đăng nhập', hello:'Xin chào', title:'Chào mừng', username:'Tên người dùng', password:'Mật khẩu', login:'Đăng nhập', logging:'Đang đăng nhập…', settings:'Cài đặt bảng điều khiển', dark:'Tối', ultra:'Tối sâu', language:'Ngôn ngữ', show:'Hiện mật khẩu', hide:'Ẩn mật khẩu', failed:'Đăng nhập thất bại', languageFailed:'Không thể lưu ngôn ngữ' },
+      es: { roles:{"role.standalone":"Autónomo","role.node":"Nodo agente","role.control":"Panel de control"}, pageTitle:'UnifiedProxy | Iniciar sesión', hello:'Hola', title:'Bienvenido', username:'Usuario', password:'Contraseña', login:'Iniciar sesión', logging:'Iniciando sesión…', settings:'Ajustes del panel', dark:'Oscuro', ultra:'Muy oscuro', language:'Idioma', show:'Mostrar contraseña', hide:'Ocultar contraseña', failed:'Error de inicio de sesión', languageFailed:'No se pudo guardar el idioma' },
+      tr: { roles:{"role.standalone":"Bağımsız","role.node":"Aracı düğüm","role.control":"Kontrol paneli"}, pageTitle:'UnifiedProxy | Giriş', hello:'Merhaba', title:'Hoş geldiniz', username:'Kullanıcı adı', password:'Parola', login:'Giriş yap', logging:'Giriş yapılıyor…', settings:'Panel Ayarları', dark:'Koyu', ultra:'Çok Koyu', language:'Dil', show:'Parolayı göster', hide:'Parolayı gizle', failed:'Giriş başarısız', languageFailed:'Dil ayarı kaydedilemedi' },
+      uk: { roles:{"role.standalone":"Автономний режим","role.node":"Агентський вузол","role.control":"Панель керування"}, pageTitle:'UnifiedProxy | Вхід', hello:'Привіт', title:'Ласкаво просимо', username:"Ім'я користувача", password:'Пароль', login:'Увійти', logging:'Вхід…', settings:'Налаштування панелі', dark:'Темна', ultra:'Дуже темна', language:'Мова', show:'Показати пароль', hide:'Приховати пароль', failed:'Помилка входу', languageFailed:'Не вдалося зберегти мову' },
+      'pt-BR': { roles:{"role.standalone":"Modo independente","role.node":"Nó agente","role.control":"Painel de controle"}, pageTitle:'UnifiedProxy | Entrar', hello:'Olá', title:'Bem-vindo', username:'Nome de Usuário', password:'Senha', login:'Entrar', logging:'Entrando…', settings:'Configurações do Painel', dark:'Escuro', ultra:'Muito Escuro', language:'Idioma', show:'Mostrar senha', hide:'Ocultar senha', failed:'Falha no login', languageFailed:'Falha ao salvar a configuração de idioma' }
     };
 
     // UPTheme owns the independent palette and light/dark choices.
@@ -94,6 +94,8 @@
     function applyLanguage(language) {
       const lang = messages[language] ? language : 'zh-CN';
       const text = messages[lang];
+      const role = document.getElementById('login-role');
+      role.textContent = text.roles[role.dataset.i18n];
       root.lang = lang;
       root.dir = lang === 'fa' ? 'rtl' : 'ltr';
       document.title = text.pageTitle;
@@ -181,7 +183,7 @@
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || lang.failed);
         await persistGlobalLanguage(languageSelect.value).catch(() => {});
-        window.location.href = (data.data && data.data.redirect) || base;
+        window.location.href = ((data.data && data.data.redirect) || base) + location.hash;
       } catch (exception) {
         error.textContent = exception.message;
         loginButton.disabled = false;

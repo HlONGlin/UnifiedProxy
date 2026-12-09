@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -61,6 +62,47 @@ type releaseView struct {
 	Prerelease bool   `json:"prerelease"`
 	Asset      string `json:"asset"`
 	Available  bool   `json:"available"`
+}
+
+var mihomoReleaseCache struct {
+	sync.Mutex
+	releases []githubRelease
+	expires  time.Time
+	fetching chan struct{}
+}
+
+func cachedMihomoReleases(ctx context.Context) ([]githubRelease, error) {
+	for {
+		mihomoReleaseCache.Lock()
+		if time.Now().Before(mihomoReleaseCache.expires) {
+			releases := mihomoReleaseCache.releases
+			mihomoReleaseCache.Unlock()
+			return releases, nil
+		}
+		if fetching := mihomoReleaseCache.fetching; fetching != nil {
+			mihomoReleaseCache.Unlock()
+			select {
+			case <-fetching:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		fetching := make(chan struct{})
+		mihomoReleaseCache.fetching = fetching
+		mihomoReleaseCache.Unlock()
+
+		releases, err := fetchReleases(ctx)
+		mihomoReleaseCache.Lock()
+		if err == nil {
+			mihomoReleaseCache.releases = releases
+			mihomoReleaseCache.expires = time.Now().Add(5 * time.Minute)
+		}
+		mihomoReleaseCache.fetching = nil
+		close(fetching)
+		mihomoReleaseCache.Unlock()
+		return releases, err
+	}
 }
 
 func (a *App) handleConfigDownload(w http.ResponseWriter, r *http.Request) {
@@ -485,7 +527,9 @@ func (a *App) handleCoreReleases(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Message: "method not allowed"})
 		return
 	}
-	releases, err := fetchReleases(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	releases, err := cachedMihomoReleases(ctx)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, apiResponse{Message: a.tr(err.Error())})
 		return

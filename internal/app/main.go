@@ -17,6 +17,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -642,6 +643,7 @@ type CoreManager struct {
 	cmd                *exec.Cmd
 	coreDone           chan struct{}
 	started            time.Time
+	coreInbounds       map[string]Inbound
 	panelStarted       time.Time
 	logs               []string
 	state              State
@@ -651,6 +653,8 @@ type CoreManager struct {
 	connectionStats    map[string]connectionSample
 	coreUploadSample   uint64
 	coreDownloadSample uint64
+	coreTrafficRate    coreTrafficRate
+	coreTrafficSample  time.Time
 	lastTrafficSave    time.Time
 	lastStateBackup    time.Time
 	// stateDigest is the SHA-256 of state.json as this process last read or wrote
@@ -1241,6 +1245,14 @@ func (a *App) serveWorkspacePage(w http.ResponseWriter, name, workspace, nodeID 
 		return
 	}
 	text := strings.Replace(page, `data-default-language="zh-CN"`, `data-default-language="`+a.lang()+`"`, 1)
+	roleKey := "role.standalone"
+	switch {
+	case nodeID != "" || a.nodeRuntime != nil:
+		roleKey = "role.node"
+	case a.role == "control":
+		roleKey = "role.control"
+	}
+	text = strings.ReplaceAll(text, `data-i18n="role.standalone"`, `data-i18n="`+roleKey+`"`)
 	if a.role != "" {
 		text = strings.Replace(text, "<html ", `<html data-fleet-role="`+a.role+`" data-workspace="`+workspace+`" data-node-id="`+nodeID+`" `, 1)
 	}
@@ -1438,8 +1450,17 @@ func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 	state.WARP = nil
 	running := a.manager.runningLocked()
 	started := a.manager.started
+	traffic := a.manager.coreTrafficRate
 	logs := append([]string(nil), a.manager.logs...)
 	a.manager.mu.Unlock()
+	var coreConnections chan any
+	if running {
+		coreConnections = make(chan any, 1)
+		go func() {
+			connections, _ := a.manager.coreRequestContext(r.Context(), http.MethodGet, "/connections")
+			coreConnections <- connections
+		}()
+	}
 	stats := collectSystemStats(a.manager.dataDir)
 	appendCPUSample(time.Now(), stats.CPUPercent)
 	if !started.IsZero() && running {
@@ -1453,10 +1474,8 @@ func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 		"panelTLS": map[string]bool{"configured": panelTLSConfigured, "valid": panelTLSValid, "chainIncomplete": panelTLSValid && currentPanelChainStatus().Incomplete},
 	}
 	if running {
-		if metrics, err := a.manager.coreGet("/traffic"); err == nil {
-			data["traffic"] = metrics
-		}
-		if connections, err := a.manager.coreGet("/connections"); err == nil {
+		data["traffic"] = traffic
+		if connections := <-coreConnections; connections != nil {
 			data["connections"] = connections
 			applyConnectionStats(&stats, connections)
 			data["system"] = stats
@@ -1557,21 +1576,21 @@ func (a *App) handleInbounds(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var input Inbound
 		if err := decodeJSON(r, &input); err != nil {
-			writeJSON(w, http.StatusBadRequest, apiResponse{Message: "invalid inbound"})
+			writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr(jsonFieldError("入站数据无效", err))})
 			return
 		}
 		if err := a.manager.saveInbound(input); err != nil {
 			writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr(err.Error())})
 			return
 		}
-		writeJSON(w, http.StatusOK, apiResponse{OK: true, Message: a.tr("入口已保存")})
+		writeJSON(w, http.StatusOK, apiResponse{OK: true, Message: a.tr("入站已保存")})
 	case http.MethodDelete:
 		id := r.URL.Query().Get("id")
 		if err := a.manager.deleteInbound(id); err != nil {
 			writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr(err.Error())})
 			return
 		}
-		writeJSON(w, http.StatusOK, apiResponse{OK: true, Message: a.tr("入口已删除")})
+		writeJSON(w, http.StatusOK, apiResponse{OK: true, Message: a.tr("入站已删除")})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Message: "method not allowed"})
 	}
@@ -2202,7 +2221,26 @@ func normalizeListenAddress(listen string) string {
 	if containsString([]string{"", "*", "0.0.0.0", "::", "[::]", "::0", "[::0]"}, listen) {
 		return ""
 	}
+	if ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(listen, "["), "]")); err == nil {
+		return ip.Unmap().String()
+	}
 	return listen
+}
+
+func parseInboundListen(value string) (string, error) {
+	listen := strings.TrimSpace(value)
+	switch listen {
+	case "", "*":
+		return "0.0.0.0", nil
+	}
+	if strings.HasPrefix(listen, "[") && strings.HasSuffix(listen, "]") {
+		listen = listen[1 : len(listen)-1]
+	}
+	ip, err := netip.ParseAddr(listen)
+	if err != nil {
+		return "", fmt.Errorf("入站监听地址必须是有效的 IP 地址或通配符 *")
+	}
+	return ip.Unmap().String(), nil
 }
 
 // listenAddressesOverlap reports whether two listeners on the same port would
@@ -2339,9 +2377,11 @@ func (m *CoreManager) saveInbound(input Inbound) error {
 	if input.Type == "" {
 		return fmt.Errorf("入口类型不能为空")
 	}
-	if input.Listen == "" {
-		input.Listen = "0.0.0.0"
+	listen, err := parseInboundListen(input.Listen)
+	if err != nil {
+		return err
 	}
+	input.Listen = listen
 	if input.Port < 1 || input.Port > 65535 {
 		return fmt.Errorf("端口必须在 1-65535 之间")
 	}
@@ -2409,6 +2449,11 @@ func (m *CoreManager) saveInbound(input Inbound) error {
 	if conflict := reservedPanelPortConflict(m.state.Settings, input.Listen, input.Port); conflict != "" {
 		return fmt.Errorf("端口 %d 已被%s占用", input.Port, conflict)
 	}
+	if !m.remote {
+		if err := m.checkInboundBindLocked(input); err != nil {
+			return err
+		}
+	}
 	updated := false
 	for i := range m.state.Inbounds {
 		if m.state.Inbounds[i].ID == input.ID {
@@ -2436,6 +2481,9 @@ func (m *CoreManager) saveInbound(input Inbound) error {
 }
 
 func validateInbound(inbound Inbound) error {
+	if _, err := parseInboundListen(inbound.Listen); err != nil {
+		return err
+	}
 	if err := validateResetDay(inbound.TrafficReset, inbound.TrafficResetDay); err != nil {
 		return err
 	}
@@ -2711,15 +2759,18 @@ func validateClientIdentities(inbound Inbound) error {
 	if len(inbound.Clients) < 2 {
 		return nil
 	}
-	names := map[string]bool{}
+	names := map[string]Client{}
 	uuids := map[string]bool{}
 	usesUUID := containsString([]string{"vmess", "vless", "tuic"}, inbound.Type)
 	for _, client := range inbound.Clients {
 		if name := valueOr(client.Username, client.Name); name != "" {
-			if names[name] {
+			if previous, exists := names[name]; exists {
+				if previous.Username != "" || client.Username != "" {
+					return fmt.Errorf("订阅用户名 %q 重复，同一入站内必须唯一", name)
+				}
 				return fmt.Errorf("客户端名称 %q 重复，同一入口内必须唯一", name)
 			}
-			names[name] = true
+			names[name] = client
 		}
 		if !usesUUID || client.UUID == "" {
 			continue
@@ -2777,6 +2828,10 @@ func renderStateConfig(state State) ([]byte, error) {
 }
 
 func renderStateConfigAt(state State, now int64) ([]byte, error) {
+	return renderStateConfigForCore(state, now, nil)
+}
+
+func renderStateConfigForCore(state State, now int64, activeInbounds map[string]Inbound) ([]byte, error) {
 	outbounds, err := normalizeMihomoOutbounds(state.Outbounds)
 	if err != nil {
 		return nil, err
@@ -2851,6 +2906,9 @@ func renderStateConfigAt(state State, now int64) ([]byte, error) {
 			return nil, fmt.Errorf("入口名称 %q 重复，Mihomo 会拒绝整份配置，请先改名", inbound.Name)
 		}
 		rendered[inbound.Name] = true
+		if activeInbounds != nil {
+			activeInbounds[inbound.ID] = inbound
+		}
 		listeners = append(listeners, listener)
 	}
 	config["listeners"] = listeners
@@ -4653,14 +4711,15 @@ func (m *CoreManager) startCoreLocked() error {
 	} else if stopped {
 		return nil
 	}
-	config, err := m.renderConfig()
-	if err != nil {
-		return err
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.runningLocked() {
 		return nil
+	}
+	activeInbounds := make(map[string]Inbound)
+	config, err := renderStateConfigForCore(m.state, time.Now().UnixMilli(), activeInbounds)
+	if err != nil {
+		return err
 	}
 	configPath := filepath.Join(m.dataDir, "config.yaml")
 	if err := os.WriteFile(configPath, config, 0600); err != nil {
@@ -4693,6 +4752,9 @@ func (m *CoreManager) startCoreLocked() error {
 	}
 	done := make(chan struct{})
 	m.cmd, m.coreDone, m.started = cmd, done, time.Now()
+	m.coreInbounds = activeInbounds
+	m.coreTrafficRate = coreTrafficRate{}
+	m.coreTrafficSample = time.Time{}
 	m.addLogLocked("Mihomo 已启动")
 	go m.captureLogs(stdout)
 	go m.captureLogs(stderr)
@@ -4702,6 +4764,7 @@ func (m *CoreManager) startCoreLocked() error {
 		if m.cmd == cmd {
 			m.addLogLocked("Mihomo 已退出: " + errorText(err))
 			m.cmd = nil
+			m.coreInbounds = nil
 		}
 		m.mu.Unlock()
 		close(done)
@@ -4749,6 +4812,7 @@ func (m *CoreManager) stopCoreLocked() error {
 		return err
 	}
 	m.cmd = nil
+	m.coreInbounds = nil
 	m.addLogLocked("Mihomo 已停止")
 	_ = m.saveLocked()
 	m.mu.Unlock()
@@ -4795,7 +4859,10 @@ func (m *CoreManager) coreVersion() string {
 	if corePath == "" {
 		return "Unknown"
 	}
-	command := exec.Command(corePath, "-v")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, corePath, "-v")
+	command.WaitDelay = 100 * time.Millisecond
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return "Unknown"
@@ -4872,11 +4939,15 @@ func (m *CoreManager) coreGet(path string) (any, error) {
 }
 
 func (m *CoreManager) coreRequest(method, path string) (any, error) {
+	return m.coreRequestContext(context.Background(), method, path)
+}
+
+func (m *CoreManager) coreRequestContext(ctx context.Context, method, path string) (any, error) {
 	m.mu.Lock()
 	address, secret := m.state.Settings.APIAddress, m.state.Settings.APISecret
 	m.mu.Unlock()
 	client := &http.Client{Timeout: 700 * time.Millisecond}
-	req, err := http.NewRequest(method, "http://"+address+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+address+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -5034,6 +5105,14 @@ func decodeJSON(r *http.Request, target any) error {
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(target)
+}
+
+func jsonFieldError(message string, err error) string {
+	var fieldError *json.UnmarshalTypeError
+	if errors.As(err, &fieldError) && fieldError.Field != "" {
+		return fmt.Sprintf("%s: %s", message, fieldError.Field)
+	}
+	return message
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload apiResponse) {

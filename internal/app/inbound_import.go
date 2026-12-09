@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -113,17 +115,54 @@ func (m *CoreManager) availableInboundPort() (int, error) {
 
 func inboundPortAvailable(port int) bool {
 	address := net.JoinHostPort("", strconv.Itoa(port))
-	tcpListener, err := net.Listen("tcp", address)
-	if err != nil {
-		return false
+	return probeInboundPort("tcp", address) == nil && probeInboundPort("udp", address) == nil
+}
+
+func probeInboundPort(network, address string) error {
+	if network == "udp" {
+		listener, err := net.ListenPacket(network, address)
+		if err != nil {
+			return err
+		}
+		return listener.Close()
 	}
-	_ = tcpListener.Close()
-	udpListener, err := net.ListenPacket("udp", address)
+	listener, err := net.Listen(network, address)
 	if err != nil {
-		return false
+		return err
 	}
-	_ = udpListener.Close()
-	return true
+	return listener.Close()
+}
+
+func inboundBindNetworks(in Inbound) (tcp, udp bool) {
+	switch in.Type {
+	case "hysteria2", "hysteria2-realm", "tuic", "shadowquic":
+		return false, true
+	case "mieru":
+		isUDP := strings.EqualFold(strings.TrimSpace(in.Mieru.Transport), "udp")
+		return !isUDP, isUDP
+	case "trusttunnel":
+		return true, true
+	default:
+		return true, inboundUDPDefaultsOn(in.Type) && in.UDP
+	}
+}
+
+func (m *CoreManager) checkInboundBindLocked(in Inbound) error {
+	tcp, udp := inboundBindNetworks(in)
+	listen, _ := parseInboundListen(in.Listen)
+	if current, ok := m.coreInbounds[in.ID]; ok && current.Port == in.Port {
+		currentListen, _ := parseInboundListen(current.Listen)
+		if currentListen == listen {
+			ownTCP, ownUDP := inboundBindNetworks(current)
+			tcp, udp = tcp && !ownTCP, udp && !ownUDP
+		}
+	}
+	address := net.JoinHostPort(listen, strconv.Itoa(in.Port))
+	if (tcp && errors.Is(probeInboundPort("tcp", address), syscall.EADDRINUSE)) ||
+		(udp && errors.Is(probeInboundPort("udp", address), syscall.EADDRINUSE)) {
+		return fmt.Errorf("入站监听地址已被占用: %s", address)
+	}
+	return nil
 }
 
 func parseMihomoInboundYAML(source string) (Inbound, error) {

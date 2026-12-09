@@ -70,11 +70,11 @@ func effectiveMihomoBasics(state State) MihomoBasics {
 func normalizeMihomoBasics(input MihomoBasics) (MihomoBasics, error) {
 	input.Mode = strings.ToLower(strings.TrimSpace(input.Mode))
 	if !containsString([]string{"rule", "global", "direct"}, input.Mode) {
-		return input, fmt.Errorf("Routing Mode 无效")
+		return input, fmt.Errorf("路由模式无效")
 	}
 	input.DirectIPVersion = strings.ToLower(strings.TrimSpace(input.DirectIPVersion))
 	if !containsString([]string{"dual", "ipv4", "ipv6", "ipv4-prefer", "ipv6-prefer"}, input.DirectIPVersion) {
-		return input, fmt.Errorf("Direct IP Version 无效")
+		return input, fmt.Errorf("直连 IP 版本无效")
 	}
 	input.OutboundTestURL = strings.TrimSpace(input.OutboundTestURL)
 	if input.OutboundTestURL == "" {
@@ -82,36 +82,36 @@ func normalizeMihomoBasics(input MihomoBasics) (MihomoBasics, error) {
 	}
 	parsed, err := url.Parse(input.OutboundTestURL)
 	if err != nil || parsed.Hostname() == "" || parsed.User != nil || !containsString([]string{"http", "https"}, parsed.Scheme) {
-		return input, fmt.Errorf("Outbound Test URL 必须是完整的 HTTP / HTTPS 地址")
+		return input, fmt.Errorf("出站测试 URL 必须是完整的 HTTP 或 HTTPS 地址")
 	}
 	if input.TrafficSampleSeconds < 1 || input.TrafficSampleSeconds > 10 {
-		return input, fmt.Errorf("Traffic Sampling Interval 必须在 1-10 秒之间")
+		return input, fmt.Errorf("流量采样间隔必须在 1-10 秒之间")
 	}
 	if input.TrafficSaveSeconds < 1 || input.TrafficSaveSeconds > 300 {
-		return input, fmt.Errorf("Traffic Save Interval 必须在 1-300 秒之间")
+		return input, fmt.Errorf("流量保存间隔必须在 1-300 秒之间")
 	}
 	input.LogLevel = strings.ToLower(strings.TrimSpace(input.LogLevel))
 	if !containsString([]string{"silent", "error", "warning", "info", "debug"}, input.LogLevel) {
-		return input, fmt.Errorf("Log Level 无效")
+		return input, fmt.Errorf("日志级别无效")
 	}
 	if input.LogBufferSize < 100 || input.LogBufferSize > 10000 {
-		return input, fmt.Errorf("Log Buffer Size 必须在 100-10000 行之间")
+		return input, fmt.Errorf("日志缓冲区大小必须在 100-10000 行之间")
 	}
 	input.BlockIPs, err = normalizeBasicsList(input.BlockIPs, true)
 	if err != nil {
-		return input, fmt.Errorf("Block IPs: %w", err)
+		return input, fmt.Errorf("阻止 IP 地址: %w", err)
 	}
 	input.BlockDomains, err = normalizeBasicsList(input.BlockDomains, false)
 	if err != nil {
-		return input, fmt.Errorf("Block Domains: %w", err)
+		return input, fmt.Errorf("阻止域名: %w", err)
 	}
 	input.IPv4Domains, err = normalizeBasicsList(input.IPv4Domains, false)
 	if err != nil {
-		return input, fmt.Errorf("IPv4 Routing: %w", err)
+		return input, fmt.Errorf("IPv4 分流: %w", err)
 	}
 	input.WarpDomains, err = normalizeBasicsList(input.WarpDomains, false)
 	if err != nil {
-		return input, fmt.Errorf("WARP Routing: %w", err)
+		return input, fmt.Errorf("WARP 分流: %w", err)
 	}
 	return input, nil
 }

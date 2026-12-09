@@ -287,9 +287,16 @@ func TestFleetNativeApplyValidationRollbackAndAutonomy(t *testing.T) {
 	if err = n.healthy(ctx); err != nil {
 		t.Fatal(err)
 	}
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	inboundPort := occupied.Addr().(*net.TCPAddr).Port
+	listenAddress := occupied.Addr().String()
 	makeDesired := func(name string, revision uint64) fleet.DesiredState {
 		state := defaultState()
-		state.Inbounds = []Inbound{{ID: "one", Name: name, Type: "socks", Listen: "127.0.0.1", Port: 18080, Enabled: true, Clients: []Client{{ID: "one", Name: "alice", Username: "alice", Password: "pass", Enabled: true, Total: 1000}}}}
+		state.Inbounds = []Inbound{{ID: "one", Name: name, Type: "socks", Listen: "127.0.0.1", Port: inboundPort, Enabled: true, Clients: []Client{{ID: "one", Name: "alice", Username: "alice", Password: "pass", Enabled: true, Total: 1000}}}}
 		model, _ := json.Marshal(state)
 		yaml, _ := renderStateConfig(state)
 		d := fleet.DesiredState{NodeID: "test-node", Revision: revision, Model: model, MihomoYAML: string(yaml), Metering: "agent"}
@@ -297,28 +304,44 @@ func TestFleetNativeApplyValidationRollbackAndAutonomy(t *testing.T) {
 		return d
 	}
 	good := makeDesired("good", 1)
+	if err = n.Apply(ctx, good); err == nil || !strings.Contains(err.Error(), "入站监听地址已被占用") {
+		t.Fatalf("occupied inbound port was not reported: %v", err)
+	}
+	if n.applied != nil {
+		t.Fatalf("occupied port recorded applied revision: %d", n.applied.Revision)
+	}
+	occupied.Close()
 	if err = n.Apply(ctx, good); err != nil {
 		t.Fatal(err)
+	}
+	// The fixture core does not bind inbounds itself. Hold its live port here.
+	livePort, err := net.Listen("tcp", listenAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer livePort.Close()
+	if err = n.Apply(ctx, makeDesired("same-port", 2)); err != nil {
+		t.Fatalf("editing a live inbound on the same port: %v", err)
 	}
 	before, err := m.actualConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = n.Apply(ctx, makeDesired("reject-me", 2)); err == nil {
+	if err = n.Apply(ctx, makeDesired("reject-me", 3)); err == nil {
 		t.Fatal("bad config accepted")
 	}
 	after, _ := m.actualConfig()
-	if !bytes.Equal(before, after) || n.applied.Revision != 1 {
+	if !bytes.Equal(before, after) || n.applied.Revision != 2 {
 		t.Fatal("failed validation changed live state")
 	}
 	if err = os.WriteFile(filepath.Join(dir, "fail-reload"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = n.Apply(ctx, makeDesired("valid-but-reload-fails", 2)); err == nil {
+	if err = n.Apply(ctx, makeDesired("valid-but-reload-fails", 3)); err == nil {
 		t.Fatal("reload failure accepted")
 	}
 	after, _ = m.actualConfig()
-	if !bytes.Equal(before, after) || n.applied.Revision != 1 {
+	if !bytes.Equal(before, after) || n.applied.Revision != 2 {
 		t.Fatal("reload failure not rolled back")
 	}
 	if err = n.healthy(ctx); err != nil {
@@ -328,7 +351,7 @@ func TestFleetNativeApplyValidationRollbackAndAutonomy(t *testing.T) {
 	m.state.Inbounds[0].Clients[0].Traffic.Down = 1001
 	m.mu.Unlock()
 	depleted, _ := m.renderConfig()
-	if strings.Contains(string(depleted), `name: "good"`) {
+	if strings.Contains(string(depleted), `name: "same-port"`) {
 		t.Fatal("quota enforcement depends on controller")
 	}
 	if n.manager.settingsSnapshot().APISecret != "local-only-secret" {
@@ -339,7 +362,7 @@ func TestFleetNativeApplyValidationRollbackAndAutonomy(t *testing.T) {
 	m.state.Inbounds[0].Clients[0].ExpiryTime = expiry
 	m.state.Inbounds = append(m.state.Inbounds, Inbound{ID: "local-only", Name: "local-only", Type: "socks", Listen: "127.0.0.1", Port: 18081, Enabled: true})
 	m.mu.Unlock()
-	if err = n.Apply(ctx, makeDesired("updated", 2)); err != nil {
+	if err = n.Apply(ctx, makeDesired("updated", 3)); err != nil {
 		t.Fatal(err)
 	}
 	m.mu.Lock()

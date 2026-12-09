@@ -3,6 +3,8 @@
  * via VoltAgent/awesome-design-md (MIT). See docs/design/p2-token-map.md.
  * This sheet preserves functional layout and visibility; themes.css owns color.
  */
+.subtpl-page .mihomo-actionbar { flex-wrap: wrap; }
+.subtpl-page .mihomo-actionbar .subtpl-note { flex: 1 1 24rem; }
 .subtpl-page .setting-section-body { padding-top: 4px; }
 .subtpl-sections { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; box-shadow: none; }
 .subtpl-row { grid-template-columns: minmax(0, 1fr) auto; }

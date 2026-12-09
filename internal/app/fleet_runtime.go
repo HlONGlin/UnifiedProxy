@@ -259,6 +259,7 @@ func (n *nodeRuntime) Apply(ctx context.Context, desired fleet.DesiredState) err
 	m.fleetApplying = true
 	old := copyState(m.state)
 	running := m.runningLocked()
+	oldCoreInbounds := m.coreInbounds
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); m.fleetApplying = false; m.mu.Unlock() }()
 	incoming.Settings = old.Settings
@@ -322,7 +323,18 @@ func (n *nodeRuntime) Apply(ctx context.Context, desired fleet.DesiredState) err
 	}
 	incoming.Traffic = old.Traffic
 	incoming.OutboundTraffic = old.OutboundTraffic
-	config, err := renderStateConfig(incoming)
+	activeInbounds := make(map[string]Inbound)
+	config, err := renderStateConfigForCore(incoming, time.Now().UnixMilli(), activeInbounds)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	for _, inbound := range activeInbounds {
+		if err = m.checkInboundBindLocked(inbound); err != nil {
+			break
+		}
+	}
+	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -358,6 +370,11 @@ func (n *nodeRuntime) Apply(ctx context.Context, desired fleet.DesiredState) err
 			if reloadErr := n.reload(rollbackContext, filepath.Join(m.dataDir, "config.yaml")); reloadErr != nil {
 				return fmt.Errorf("apply failed: %v; rollback reload failed: %w", cause, reloadErr)
 			}
+			m.mu.Lock()
+			if m.runningLocked() {
+				m.coreInbounds = oldCoreInbounds
+			}
+			m.mu.Unlock()
 		}
 		if removeErr := os.Remove(transactionPath); removeErr != nil {
 			return fmt.Errorf("rollback journal cleanup: %w", removeErr)
@@ -382,6 +399,9 @@ func (n *nodeRuntime) Apply(ctx context.Context, desired fleet.DesiredState) err
 		return rollback(err)
 	}
 	m.mu.Lock()
+	if running && m.runningLocked() {
+		m.coreInbounds = activeInbounds
+	}
 	m.state = incoming
 	err = m.saveLocked()
 	m.initializeEnforcedClientsLocked()

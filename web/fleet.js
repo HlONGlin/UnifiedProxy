@@ -5,7 +5,6 @@
   if (!role) return;
   const locales = ['en','zh-CN','zh-TW','ja','ru','fa','vi','es','tr','uk','pt-BR'];
   const words = {
-    title: ['Fleet','舰队管理','艦隊管理','フリート管理','Управление узлами','مدیریت ناوگان','Quản lý cụm','Gestión de nodos','Filo yönetimi','Керування вузлами','Gerenciar frota'],
     refresh: ['Refresh','刷新','重新整理','更新','Обновить','بازخوانی','Làm mới','Actualizar','Yenile','Оновити','Atualizar'],
     target: ['Editing node','当前编辑节点','目前編輯節點','編集中のノード','Редактируемый узел','گره در حال ویرایش','Nút đang sửa','Nodo en edición','Düzenlenen düğüm','Вузол для редагування','Nó em edição'],
     global: ['Control / global defaults','控制端／全局默认','控制端／全域預設','制御／全体の既定値','Контроллер / общие настройки','کنترل / پیش‌فرض سراسری','Điều khiển / mặc định chung','Control / valores globales','Kontrol / genel varsayılanlar','Контролер / загальні налаштування','Controle / padrões globais'],
@@ -52,7 +51,7 @@
     downloadLog: ['Download conversion log','下载转换日志','下載轉換記錄','変換ログを保存','Скачать журнал','دریافت گزارش تبدیل','Tải nhật ký chuyển đổi','Descargar registro','Dönüşüm kaydını indir','Завантажити журнал','Baixar registro'],
     subscriptions: ['User subscriptions','用户订阅','使用者訂閱','ユーザー購読','Подписки пользователей','اشتراک کاربران','Đăng ký người dùng','Suscripciones','Kullanıcı abonelikleri','Підписки користувачів','Assinaturas']
   });
-  function t(key) { const lang = window.upGetLang?.() || 'en'; const i = Math.max(0, locales.indexOf(lang)); return words[key]?.[i] || words[key]?.[0] || key; }
+  function t(key) { if(key==='title')return upT('crumb.fleet'); const lang = window.upGetLang?.() || 'en'; const i = Math.max(0, locales.indexOf(lang)); return words[key]?.[i] || words[key]?.[0] || key; }
   Object.assign(words, {
     username: ['Username','用户名','使用者名稱','ユーザー名','Имя пользователя','نام کاربری','Tên người dùng','Usuario','Kullanıcı adı','Ім’я користувача','Usuário'],
     password: ['Password','密码','密碼','パスワード','Пароль','گذرواژه','Mật khẩu','Contraseña','Parola','Пароль','Senha'],
@@ -121,18 +120,28 @@
   }
   button.addEventListener('click',()=>load().catch(()=>{}));
   function render(){
-    if(section.classList.contains('active'))document.querySelector('#crumb').textContent=t('title');
     if(role==='control'){
-      button.innerHTML=SF('multi-control','nav-icon')+'<span>'+t('title')+'</span>';
       workspace ||= window.UPFleetWorkspace({request,load,selectTarget,hostSettings,t,copyText});
       workspace.render(fleet);
       return;
     }
-  button.innerHTML=SF('multi-control','nav-icon')+'<span>'+t('title')+'</span>';section.replaceChildren();element('h2',t('title'),section);
+    section.replaceChildren();element('h2',t('title'),section);
     const toolbar=element('div',undefined,section,{className:'fleet-toolbar'});action('refresh',toolbar,load);
     const panel=element('div',undefined,section,{className:'fleet-block'});
-      const url=input('controlURL',panel,'url'),key=input('key',panel),token=input('enrollmentToken',panel,'password');url.placeholder='https://control.example';
-      action('join',panel,async()=>output(await request('/join',{url:url.value,key:key.value,token:token.value})));
+    const enrollment=element('div',undefined,panel,{className:'fleet-join'});
+    for(const [name,type] of [['controlURL','url'],['key','text'],['enrollmentToken','password']]){
+      const row=element('div',undefined,enrollment,{className:'setting-row'});
+      const id='fleet-join-'+name;
+      element('label',t(name),row,{htmlFor:id});
+      const control=element('div',undefined,row,{className:'setting-control'});
+      element('input',undefined,control,{id,type,spellcheck:false,autocomplete:'off'});
+    }
+    const url=enrollment.querySelector('#fleet-join-controlURL');
+    const key=enrollment.querySelector('#fleet-join-key');
+    const token=enrollment.querySelector('#fleet-join-enrollmentToken');
+    url.placeholder='https://control.example';
+    const actions=element('div',undefined,enrollment,{className:'fleet-toolbar'});
+    action('join',actions,async()=>output(await request('/join',{url:url.value,key:key.value,token:token.value}))).className='primary-btn';
       if(fleet.managed){element('pre',JSON.stringify(fleet.status,null,2),panel,{className:'fleet-result'});action('emergency',panel,async()=>{if(await upConfirm(t('confirm'),{danger:true}))output(await request('/break-glass',{}));});}
       else{
         const local=element('details',undefined,panel);element('summary',t('sidecars'),local);const localJSON=element('textarea',undefined,local,{value:'[]',ariaLabel:t('sidecars')});action('refresh',local,async()=>{localJSON.value=JSON.stringify(await request('/sidecars'),null,2);});action('save',local,async()=>output(await request('/sidecars',JSON.parse(localJSON.value))));
@@ -148,11 +157,16 @@
     catch(error){output(error.message,true);}
     finally{polling=false;}
   },15000);
-  button.textContent=t('title');window.addEventListener('up-langchange',()=>{button.textContent=t('title');if(fleet)render();if(section.classList.contains('active'))document.querySelector('#crumb').textContent=t('title');});
+  function renderPortalTitle(){
+    if(role!=='control')return;
+    document.querySelector('#crumb').textContent=t('title');
+    document.title=t('title')+' | UnifiedProxy';
+  }
+  window.addEventListener('up-langchange',()=>{renderPortalTitle();if(fleet)render();});
   window.UPFleet={locales,words,get selectedNode(){return selected;}};
   if(role==='control'){
+    renderPortalTitle();
     button.click();
-    document.querySelector('#crumb').textContent=t('title');
   } else {
     load().catch(()=>{});
   }

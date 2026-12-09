@@ -2,12 +2,12 @@
   const bar=$('#settings-tabbar'),auth=$('#settings-pane-authentication');
   if(!bar||!auth)return;
   let state=null,loading=false,busy=false,localDirty=false,timer=null,epoch=0;
-  const tab=document.createElement('button');tab.type='button';tab.dataset.settingsTab='multi-control';tab.innerHTML=''+SF('multi-control')+'<span>Multi-control</span>';
+  const tab=document.createElement('button');tab.type='button';tab.dataset.settingsTab='multi-control';tab.innerHTML=''+SF('multi-control')+'<span data-i18n="mc.title">Multi-control</span>';
   bar.appendChild(tab);
   const pane=document.createElement('div');pane.className='settings-pane';pane.id='settings-pane-multi-control';
   pane.innerHTML=`<div class="mc-notice" data-i18n="mc.notice">所有面板都是对等节点，配对后自动发现网络成员并尝试直连。需要同步入站时，请在 Inbounds → General Actions → Sync Inbound 中选择目标和 Client。</div>
     <div class="multi-control-sections">
-      <details class="setting-section" open><summary>Multi-control</summary><div class="setting-section-body">
+      <details class="setting-section" open><summary data-i18n="mc.title">Multi-control</summary><div class="setting-section-body">
         <div class="setting-row"><div><strong data-i18n="mc.pairingToken">Pairing Token</strong><p data-i18n="mc.tokenDesc">支持手动输入或生成 16-32 位小写字母和数字混合的 token，供其他面板加入你的对等网络。</p></div><div class="setting-control"><button type="button" class="outline-btn" id="mc-token-open" data-i18n="mc.manageToken">管理配对 Token</button></div></div>
         <div class="setting-row"><div><strong data-i18n="mc.peerConnections">Peer Connections</strong><p data-i18n="mc.peersDesc">输入任意成员的 IP、面板端口和 token 加入。新成员会继承网络中的成员信任。</p></div><div class="setting-control"><button type="button" class="primary-btn" id="mc-connections-open" data-i18n="mc.manageConnections">管理连接</button></div></div>
       </div></details>

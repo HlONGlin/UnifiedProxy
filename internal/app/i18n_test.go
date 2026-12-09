@@ -135,6 +135,106 @@ func TestEveryAdditionalLocaleCoversTheFullUICatalog(t *testing.T) {
 	if len(englishKeys) < 700 {
 		t.Fatalf("English UI catalog unexpectedly has only %d keys", len(englishKeys))
 	}
+	readInline := func(block string) map[string]string {
+		table := map[string]string{}
+		entry := regexp.MustCompile(`(?m)^\s*'([^']+)':\s*'((?:\\.|[^'\\])*)',?\s*$`)
+		unescape := strings.NewReplacer(`\'`, "'", `\\`, `\`)
+		for _, match := range entry.FindAllStringSubmatch(block, -1) {
+			table[match[1]] = unescape.Replace(match[2])
+		}
+		return table
+	}
+	englishValues := readInline(english)
+	// Existing shared terminology and untranslated legacy strings are listed per locale.
+	// Keep this list narrow so new English copies require an explicit exception.
+	allowedIdentical := map[string]string{
+		"zh-CN": `inbounds.importPlaceholder mihomo.snellPsk settings.ipinfoToken settings.themeShadcn settings.themeMd3
+			mh.vpngate si.matrixTitle`,
+		"zh-TW": `inbounds.importPlaceholder mihomo.snellPsk settings.ipinfoToken settings.themeShadcn settings.themeMd3
+			mh.vpngate si.matrixTitle`,
+		"tr": `common.delete common.enable common.enabled common.backTopTitle nav.ultraDark
+			nav.logOut dash.logs dash.config dash.uptime dash.systemLoad
+			dash.sent dash.ipAddresses dash.cpuCaption dash.ramCaption dash.swapCaption
+			dash.coreUptime dash.osUptime dash.panelMemory inbounds.totalTraffic inbounds.totalInbounds
+			inbounds.testConfig inbounds.autoRefresh inbounds.interval inbounds.statusEnded inbounds.statusDepleting
+			conn.closeAll logs.eyebrow logs.title mihomo.tabOutbounds mihomo.snellPsk
+			mihomo.snellObfsMode mihomo.snellObfsHost settings.ipinfoToken settings.publicKeyPath settings.corePath
+			settings.logLevel modal.updateGeofileTitle modal.downloadLogs modal.backUp client.edit
+			client.email client.username client.passwordToken client.uuidPh client.totalFlowGb
+			client.expiryTime client.expireDays client.prefix client.postfix drawer.eyebrow
+			drawer.editTitle drawer.clientSection drawer.sockopt drawer.remark drawer.port
+			drawer.masquerade drawer.dir drawer.obfsPasswordPh drawer.publicKey drawer.password
+			crumb.dashboard crumb.logs action.edit action.clone table.colAllTimeExpiry
+			table.offline conn.colInbound client.deleteClientTitle client.modifyTitle drawer.modifyTitle
+			drawer.tcpUdpV3 drawer.clientAuthCert mihomo.outboundNamePh mihomo.outboundYamlAria msg.confirmDeleteInbound
+			mc.pairingToken mc.nodeName mc.nodeId mc.saveLocal mc.ipHost
+			mc.panelPort mc.colNode mc.offline mh.colUpDown mh.colPayload
+			mh.colOutbound mh.kindGroup mh.moveUp mh.editOutbound mh.editRule
+			mh.parseLink settings.themeShadcn settings.themeMd3 settings.themeLiquid mh.accessToken
+			mh.deviceModel mh.deviceEnabled mh.warpPlusData mh.vpngate mh.vpngateClient
+			mh.vpngateUninstall si.matrixTitle si.retrySubmit si.statusPending cs.statusPending`,
+		"ru": `dash.ramCaption dash.coreUptime dash.panelMemory conn.eyebrow conn.title
+			mihomo.snellPsk settings.ipinfoToken client.email client.username client.passwordToken
+			drawer.eyebrow drawer.clientSection drawer.password conn.colInbound mihomo.outboundYamlAria
+			mc.peerConnections mh.colPayload mh.colOutbound settings.themeShadcn settings.themeMd3
+			settings.themeLiquid mh.vpngate mh.vpngateClient si.matrixTitle`,
+		"fa": `nav.ultraDark dash.restart dash.logs dash.uptime dash.cpuCaption
+			dash.ramCaption dash.coreUptime dash.panelMemory inbounds.add inbounds.interval
+			mihomo.restart mihomo.addOutbound mihomo.snellPsk mihomo.secLog settings.restartPanel
+			settings.secMihomoCore settings.ipinfoToken client.add client.email client.username
+			client.passwordToken client.totalFlowGb drawer.eyebrow drawer.clientSection drawer.remark
+			drawer.totalFlow drawer.proxy drawer.dir drawer.password common.update
+			action.clone dash.unavailable conn.colInbound drawer.tcpUdpV3 drawer.clientAuthCert
+			mihomo.outboundYamlAria mc.nodeId mc.saveLocal mc.addConnection mc.ipHost
+			mh.colPayload mh.colOutbound mh.kindGroup mh.kindProxy settings.themeShadcn
+			settings.themeMd3 settings.themeLiquid mh.resetOutbound mh.quota mh.vpngate
+			mh.vpngateClient mh.vpngateReconnect si.matrixTitle si.statusRunning`,
+		"vi": `dash.ramCaption dash.coreUptime dash.panelMemory mihomo.snellPsk settings.ipinfoToken
+			client.email client.username client.passwordToken client.postfix drawer.eyebrow
+			drawer.clientSection drawer.sockopt drawer.dir drawer.password conn.colInbound
+			mihomo.outboundYamlAria mh.colPayload mh.colOutbound settings.themeShadcn settings.themeMd3
+			settings.themeLiquid mh.quota mh.vpngate mh.vpngateClient si.matrixTitle
+			subtpl.variant.ir cs.cached`,
+		"es": `common.enabled common.general common.refreshTitle topbar.refresh dash.logs
+			dash.config dash.usage dash.sent dash.ramCaption dash.coreUptime
+			dash.osUptime dash.panelMemory inbounds.totalTraffic inbounds.totalUsage inbounds.resetInbounds
+			inbounds.sync inbounds.refreshTitle inbounds.autoRefresh inbounds.interval inbounds.filterToggleTitle
+			inbounds.statusEnded inbounds.statusOnline mihomo.addRule mihomo.snellPsk mihomo.secLog
+			mihomo.secReset settings.ipinfoToken settings.apiSecret settings.modeGlobal settings.modeDirect
+			client.email client.username client.passwordToken client.uuidPh client.totalFlowGb
+			client.postfix drawer.eyebrow drawer.clientSection drawer.masquerade drawer.proxy
+			drawer.dir drawer.password crumb.dashboard action.clone action.resetTraffic
+			table.online conn.colInbound drawer.clientAuthCert proto.defaultLegacy proto.defaultBbr
+			proto.defaultStandard proto.defaultQuicGo proto.defaultPlain proto.defaultPost proto.defaultPath
+			proto.defaultBody proto.defaultDual mihomo.outboundNamePh mihomo.outboundYamlAria mc.ipHost
+			mc.panelPort mc.colNode mc.online mh.colPayload mh.colOutbound
+			mh.kindGroup settings.themeShadcn settings.themeMd3 settings.themeLiquid mh.resetOutbound
+			mh.quota mh.vpngate mh.vpngateClient mh.vpngateISP mh.vpngateKeywordOnly
+			mh.vpngateAdd mh.vpngateError si.matrixTitle si.sync si.requery
+			si.retrySubmit si.statusPartial si.statusFailed subtpl.variant.cn cs.statusFailed`,
+		"ja": `dash.ramCaption dash.panelMemory mihomo.snellPsk settings.expireNotify settings.descExtInform
+			settings.extTrafficUri settings.descExtUri settings.descCorePath settings.descMode client.uuidPh
+			settings.themeShadcn settings.themeMd3`,
+		"uk": `mihomo.snellPsk modal.qrCopyTitle client.add client.edit client.usernamePh
+			client.passwordToken client.passwordPh client.uuidPh client.totalFlowGb client.expiryTime
+			client.expireDays client.notesPh client.postfix client.firstNumber client.lastNumber
+			client.trafficLimitGb client.addClients drawer.sockopt sub.clashLabel settings.themeShadcn
+			settings.themeMd3 settings.themeLiquid mh.vpngate`,
+		"pt-BR": `dash.coreUptime dash.panelMemory mihomo.snellPsk client.uuidPh drawer.dir
+			settings.themeShadcn settings.themeMd3 settings.themeLiquid mh.vpngate subtpl.variant.cn`,
+	}
+	checkIdentical := func(language string, catalog map[string]string) {
+		t.Helper()
+		allowed := strings.Fields(allowedIdentical[language])
+		for key, value := range catalog {
+			if text, ok := englishValues[key]; ok && text == value && !slices.Contains(allowed, key) {
+				t.Errorf("%s UI key %q copies English value %q", language, key, value)
+			}
+		}
+	}
+	chineseAt := strings.Index(source, "'zh-CN': {")
+	chinese := i18nBraceBlock(t, source, chineseAt+strings.Index(source[chineseAt:], "{"), "Simplified Chinese UI catalog")
+	checkIdentical("zh-CN", readInline(chinese))
 
 	generated, err := os.ReadFile("web/i18n-locales.js")
 	if err != nil {
@@ -157,6 +257,7 @@ func TestEveryAdditionalLocaleCoversTheFullUICatalog(t *testing.T) {
 			}
 			catalog[key] = value
 		}
+		checkIdentical(language, catalog)
 		if len(catalog) != len(englishKeys) {
 			t.Fatalf("%s UI catalog has %d keys, want %d", language, len(catalog), len(englishKeys))
 		}

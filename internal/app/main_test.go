@@ -3979,11 +3979,11 @@ func TestValidateInboundRejectsDuplicateClientIdentities(t *testing.T) {
 		wantErr string
 	}{
 		"hysteria2 duplicate name": {Inbound{Name: "hy", Type: "hysteria2", Port: 1, TLS: true, Certificate: "cert.pem", PrivateKey: "key.pem",
-			Clients: []Client{client("dup", ""), client("dup", "")}}, "客户端名称"},
+			Clients: []Client{client("dup", ""), client("dup", "")}}, "订阅用户名"},
 		"trojan duplicate name": {Inbound{Name: "tj", Type: "trojan", Port: 1, TLS: true, Certificate: "cert.pem", PrivateKey: "key.pem",
-			Clients: []Client{client("dup", ""), client("dup", "")}}, "客户端名称"},
+			Clients: []Client{client("dup", ""), client("dup", "")}}, "订阅用户名"},
 		"disabled duplicate still rejected": {Inbound{Name: "hy", Type: "hysteria2", Port: 1, TLS: true, Certificate: "cert.pem", PrivateKey: "key.pem",
-			Clients: []Client{client("dup", ""), {ID: "off", Name: "dup", Username: "dup", Password: "pw", Enabled: false}}}, "客户端名称"},
+			Clients: []Client{client("dup", ""), {ID: "off", Name: "dup", Username: "dup", Password: "pw", Enabled: false}}}, "订阅用户名"},
 		"tuic duplicate uuid": {Inbound{Name: "tu", Type: "tuic", Port: 1, TLS: true, Certificate: "cert.pem", PrivateKey: "key.pem",
 			Clients: []Client{client("one", "11111111-2222-3333-4444-555555555555"), client("two", "11111111-2222-3333-4444-555555555555")}}, "客户端 UUID"},
 		"vmess duplicate uuid": {Inbound{Name: "vm", Type: "vmess", Port: 1,
@@ -4050,7 +4050,7 @@ func TestSaveClientRejectsDuplicateIdentity(t *testing.T) {
 			TLS: true, Certificate: "cert.pem", PrivateKey: "key.pem",
 			Clients: []Client{{ID: "one", Name: "one", Username: "one", Password: "pw-one", Enabled: true}}}}}}
 	err := m.saveClient("hy", Client{Name: "one", Username: "one", Password: "pw-two", Enabled: true})
-	if err == nil || !strings.Contains(err.Error(), "客户端名称") {
+	if err == nil || !strings.Contains(err.Error(), "订阅用户名") {
 		t.Fatalf("duplicate client error = %v, want a rejection", err)
 	}
 	if len(m.state.Inbounds[0].Clients) != 1 {
@@ -4061,7 +4061,7 @@ func TestSaveClientRejectsDuplicateIdentity(t *testing.T) {
 	}
 	renamed := m.state.Inbounds[0].Clients[0]
 	renamed.Username = "two"
-	if err := m.saveClient("hy", renamed); err == nil || !strings.Contains(err.Error(), "客户端名称") {
+	if err := m.saveClient("hy", renamed); err == nil || !strings.Contains(err.Error(), "订阅用户名") {
 		t.Fatalf("renaming onto an existing client error = %v, want a rejection", err)
 	}
 	kept := m.state.Inbounds[0].Clients[0]
