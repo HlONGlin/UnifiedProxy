@@ -44,6 +44,24 @@ func TestInstallerToleratesAlpineHostnameExitStatus(t *testing.T) {
 	}
 }
 
+func TestNodeInstallerFallsBackOnlyForMissingPinnedRelease(t *testing.T) {
+	installer, err := os.ReadFile("scripts/install-node.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(installer)
+	for _, required := range []string{
+		`fetch_release_asset()`,
+		`404) rm -f -- "$destination"; return 44`,
+		`if [[ $rc -ne 44 || "$version" == latest ]]`,
+		`No node package is published for $requested_version; using the latest published release.`,
+	} {
+		if !strings.Contains(content, required) {
+			t.Fatalf("node installer is missing missing-release fallback guard %q", required)
+		}
+	}
+}
+
 func TestStandardPanelServicesStartInFleetControlMode(t *testing.T) {
 	for _, name := range []string{"deploy/unifiedproxy.service", "deploy/unifiedproxy.openrc", "docker/entrypoint.sh"} {
 		data, err := os.ReadFile(name)

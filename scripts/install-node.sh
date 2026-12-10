@@ -159,6 +159,16 @@ case "$(uname -m)" in
 esac
 work_dir="$(mktemp -d)"
 fetch() { curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 180 --proto '=https' --proto-redir '=https' "$1" -o "$2"; }
+fetch_release_asset() {
+  local source="$1" destination="$2" status rc=0
+  status="$(curl --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 180 --proto '=https' --proto-redir '=https' --output "$destination" --write-out '%{http_code}' "$source")" || rc=$?
+  if [[ $rc -ne 0 ]]; then return "$rc"; fi
+  case "$status" in
+    2??) return 0 ;;
+    404) rm -f -- "$destination"; return 44 ;;
+    *) rm -f -- "$destination"; return 22 ;;
+  esac
+}
 if [[ "$version" == latest ]]; then
   fetch 'https://api.github.com/repos/HlONGlin/UnifiedProxy/releases/latest' "$work_dir/release.json"
   version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag_name"])' "$work_dir/release.json")"
@@ -167,7 +177,22 @@ fi
 release_base="https://github.com/HlONGlin/UnifiedProxy/releases/download/$version"
 asset="node-linux-$arch.tar.gz"
 info "Downloading UnifiedProxy $version ($arch)..."
-fetch "$release_base/$asset" "$work_dir/$asset"
+if fetch_release_asset "$release_base/$asset" "$work_dir/$asset"; then
+  :
+else
+  rc=$?
+  if [[ $rc -ne 44 || "$version" == latest ]]; then
+    die "Could not download the node package for $version."
+  fi
+  requested_version="$version"
+  info "No node package is published for $requested_version; using the latest published release."
+  fetch 'https://api.github.com/repos/HlONGlin/UnifiedProxy/releases/latest' "$work_dir/release.json"
+  version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag_name"])' "$work_dir/release.json")"
+  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]] || die 'Invalid release metadata.'
+  release_base="https://github.com/HlONGlin/UnifiedProxy/releases/download/$version"
+  info "Downloading UnifiedProxy $version ($arch)..."
+  fetch_release_asset "$release_base/$asset" "$work_dir/$asset" || die "Could not download the latest node package."
+fi
 fetch "$release_base/sha256sums.txt" "$work_dir/sha256sums.txt"
 python3 - "$work_dir/sha256sums.txt" "$asset" > "$work_dir/node.sha256" <<'PY'
 import re,sys
