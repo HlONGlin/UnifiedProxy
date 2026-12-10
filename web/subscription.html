@@ -1,39 +1,41 @@
 <!doctype html>
-<html lang="en" data-theme="light" data-default-language="{{.DefaultLanguage}}" data-color-theme="{{.UITheme}}">
+<html lang="en" data-theme="{{.UITheme}}" data-default-language="{{.DefaultLanguage}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Subscription info</title>
-
-
-
+  <link rel="stylesheet" href="{{.AssetBase}}fonts.css">
   <link rel="stylesheet" href="{{.AssetBase}}themes.css">
   <link rel="stylesheet" href="{{.AssetBase}}subscription.css">
   <link rel="stylesheet" href="{{.AssetBase}}components.css">
-  <link rel="stylesheet" href="{{.AssetBase}}polish.css">
   <script src="{{.AssetBase}}appearance.js"></script>
   <script defer src="{{.AssetBase}}native-interactions.js"></script>
 </head>
-<body>
+<body class="subscription-page">
   <main class="card">
     <header class="head">
-      <span data-i18n="title">Subscription info</span><span class="token">{{.Token}}</span>
+      <h1 data-i18n="title">Subscription info</h1>
       <button class="gear icon-btn" id="settings-button" type="button" aria-label="Panel Settings" aria-controls="settings-menu" aria-expanded="false">
-        <svg class="sf-symbol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>
+        <svg class="sf-symbol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>
       </button>
       <section class="settings-menu" id="settings-menu" aria-hidden="true">
         <div class="settings-title" data-i18n="settings">Panel Settings</div>
-        <div class="theme-options" role="group" aria-label="Theme"><div data-appearance-slot></div>
+        <div class="theme-options" role="group" aria-label="Theme">
           <label class="theme-option"><span class="theme-switch"><input id="dark-mode" type="checkbox"><span></span></span><span data-i18n="dark">Dark</span></label>
-
         </div>
         <div class="language-label" data-i18n="language">Language</div>
         <select class="language-select" id="language-select" aria-label="Language"><option value="zh-CN">🇨🇳 简体中文</option><option value="zh-TW">🇹🇼 繁體中文</option><option value="en">🇺🇸 English</option><option value="ja">🇯🇵 日本語</option><option value="ru">🇷🇺 Русский</option><option value="fa">🇮🇷 فارسی</option><option value="vi">🇻🇳 Tiếng Việt</option><option value="es">🇪🇸 Español</option><option value="tr">🇹🇷 Türkçe</option><option value="uk">🇺🇦 Українська</option><option value="pt-BR">🇧🇷 Português</option></select>
       </section>
     </header>
+    <section class="quota">
+      <div class="quota-heading"><div><span data-i18n="usage">Usage</span><strong>{{.Usage}} <span>/ {{.Total}}</span></strong></div>
+        <span class="status" id="status-value" data-value="{{.Status}}">{{.Status}}</span></div>
+      {{if .QuotaLimited}}<meter min="0" max="100" value="{{.QuotaPercent}}" aria-labelledby="quota-label"></meter>{{end}}
+      <div class="quota-expiry"><span id="quota-label" data-i18n="totalQuota">Total quota</span><span><span data-i18n="expiry">Expiry</span> <time id="expiry-value" data-value="{{.Expiry}}">{{.Expiry}}</time></span></div>
+    </section>
     <section class="codes">
       <div class="code-card"><div class="code-title" data-i18n="subscription">Subscription</div><div class="qr"><canvas id="sub-qr" data-url="{{.SubscriptionURL}}"></canvas></div><div class="url" id="sub-url">{{.SubscriptionURL}}</div></div>
-      {{if .ClashEnabled}}<div class="code-card"><div class="code-title">Clash / Mihomo</div><div class="qr"><canvas id="clash-qr" data-url="{{.ClashURL}}"></canvas></div><div class="url" id="clash-url">{{.ClashURL}}</div><button class="client-btn caesar-btn" id="caesar-import" type="button" data-name="{{.Username}}"><span data-i18n="importCaesar">Import to Clash Caesar</span></button></div>{{end}}
+      {{if .ClashEnabled}}<div class="code-card"><div class="code-title">Clash / Mihomo</div><div class="qr"><canvas id="clash-qr" data-url="{{.ClashURL}}"></canvas></div><div class="url" id="clash-url">{{.ClashURL}}</div><a class="client-btn caesar-btn" id="caesar-import" data-name="{{.Username}}" data-i18n="importCaesar">Import to Clash Caesar</a></div>{{end}}
     </section>
     <section class="clients" data-toggles='{{.ClientToggles}}'>
       <div class="client-drop">
@@ -63,264 +65,35 @@
     </section>
     <table>
       <tr><td data-i18n="subscriptionId">Subscription ID</td><td>{{.Token}}</td></tr>
-      <tr><td data-i18n="status">Status</td><td><span class="status" id="status-value" data-value="{{.Status}}">{{.Status}}</span></td></tr>
       <tr><td data-i18n="downloaded">Downloaded</td><td>{{.Downloaded}}</td></tr>
       <tr><td data-i18n="uploaded">Uploaded</td><td>{{.Uploaded}}</td></tr>
-      <tr><td data-i18n="usage">Usage</td><td>{{.Usage}}</td></tr>
       {{if ne .LegacyCombined "0 B"}}<tr><td>Legacy combined usage / 旧版双向合计</td><td>{{.LegacyCombined}}</td></tr>{{end}}
-      <tr><td data-i18n="totalQuota">Total quota</td><td>{{.Total}}</td></tr>
       <tr><td data-i18n="lastOnline">Last Online</td><td id="last-online-value" data-value="{{.LastOnline}}">{{.LastOnline}}</td></tr>
-      <tr><td data-i18n="expiry">Expiry</td><td id="expiry-value" data-value="{{.Expiry}}">{{.Expiry}}</td></tr>
     </table>
-    <section class="nodes">{{range .Nodes}}<div class="node" data-copy="{{.URL}}"><div class="node-title">{{.Name}}</div>{{.URL}}</div>{{end}}</section>
+    {{if .Nodes}}<section class="nodes">
+      {{range .Nodes}}<article class="node">
+        <div class="node-head"><strong>{{.Name}}</strong><span class="status" data-i18n="{{if .Status}}{{.Status}}{{else}}Unknown{{end}}">{{if .Status}}{{.Status}}{{else}}Unknown{{end}}</span></div>
+        <code class="node-url">{{.URL}}</code>
+        <button class="node-copy outline-btn" type="button" data-copy="{{.URL}}" data-i18n="copyLink">Copy link</button>
+      </article>{{end}}
+    </section>{{end}}
   </main>
   <div class="copy-toast" id="copy-toast" role="status" aria-live="polite">Copied</div>
   <script src="{{.StaticURL}}"></script>
   <script>
-/* ===== SwiftUI Picker 下拉选择器增强系统 =====
-   专为 Apple SwiftUI & iOS 26 / macOS 26 (Tahoe) Liquid Glass 设计哲学打造：
-   原生 <select> 完整保留在 DOM 内保证数据与事件完整性；
-   外层构建 .swift-picker 平滑连续圆角容器与高透磨砂浮层菜单。 */
-(function(){
-  'use strict';
-
-  var STYLE_ID='up-swift-picker-style';
-  var ARROW='<svg class="sf-symbol up-select-arrow" viewBox="64 64 896 896" aria-hidden="true"><path d="M884 256h-75c-5.1 0-9.9 2.5-12.9 6.6L512 651 227.9 262.6c-3-4.1-7.8-6.6-12.9-6.6h-75c-6.5 0-10.3 7.4-6.5 12.7l352.6 486.1c12.8 17.6 39 17.6 51.7 0l352.6-486.1c3.9-5.3.1-12.7-6.4-12.7z" fill="currentColor"></path></svg>';
-  var CSS=[
-    ':where(.swift-picker){position:relative;display:block;width:100%;min-width:0}',
-    '.swift-picker .up-native-select{position:absolute;top:0;left:0;width:1px;height:1px;margin:0;padding:0;border:0;opacity:0;pointer-events:none;appearance:none;-webkit-appearance:none}',
-    '.swift-picker[hidden]{display:none}',
-    '.swift-picker-selection{display:flex;align-items:center;height:var(--ctl,34px);padding:0 28px 0 12px;border:1px solid var(--stroke,rgba(60,60,67,.18));border-radius:var(--radius-sm,10px);background:var(--select-bg,rgba(255,255,255,.9));color:var(--text,#1d1d1f);font-size:13px;font-weight:500;cursor:pointer;transition:border-color .2s var(--ease),background-color .2s var(--ease),box-shadow .2s var(--ease)}',
-    '.up-select-value{flex:1;min-width:0;overflow:hidden;line-height:32px;text-overflow:ellipsis;white-space:nowrap}',
-    '.swift-picker-selection:hover{border-color:var(--teal-3,#0077ed);background-color:var(--select-hover,rgba(0,113,227,.06))}',
-    '.swift-picker-open .swift-picker-selection,.swift-picker:focus-visible .swift-picker-selection{border-color:var(--teal,#0071e3);box-shadow:0 0 0 3px var(--teal-soft,rgba(0,113,227,.2));outline:0}',
-    '.swift-picker-disabled .swift-picker-selection{background:var(--surface-subtle,rgba(0,0,0,.04));color:var(--muted,#86868b);cursor:not-allowed}',
-    '.swift-picker-disabled .swift-picker-selection:hover{border-color:var(--stroke,rgba(60,60,67,.18));background:var(--surface-subtle,rgba(0,0,0,.04))}',
-    '.up-select-arrow{position:absolute;top:50%;right:11px;margin-top:-6px;width:12px;height:12px;color:var(--muted-2,rgba(60,60,67,.4));pointer-events:none;transition:transform .24s var(--ease)}',
-    '.swift-picker-open .up-select-arrow{transform:rotate(180deg)}',
-    '.up-select-menu{position:fixed;z-index:1050;margin:0;padding:6px;list-style:none;max-height:260px;overflow:auto;border:1px solid var(--card-border,rgba(0,0,0,.1));border-radius:var(--radius,14px);background:var(--select-bg,rgba(255,255,255,.96));backdrop-filter:blur(32px) saturate(190%);-webkit-backdrop-filter:blur(32px) saturate(190%);box-shadow:var(--shadow-pop,0 16px 40px rgba(0,0,0,.16));animation:up-select-in .15s var(--ease)}',
-    '.up-select-menu[hidden]{display:none}',
-    '@keyframes up-select-in{0%{opacity:0;transform:translateY(-6px) scale(.98)}100%{opacity:1;transform:translateY(0) scale(1)}}',
-    '.up-select-menu li{margin:1px 0;padding:6px 12px;border-radius:8px;color:var(--select-item-color,var(--text,#1d1d1f));font-size:13px;font-weight:500;line-height:20px;cursor:pointer;transition:background-color .15s var(--ease);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-    '.up-select-menu li:hover,.up-select-menu li.up-active{background:var(--select-item-hover,rgba(0,113,227,.1))}',
-    '.up-select-menu li.up-selected{background:var(--select-item-selected,rgba(0,113,227,.14));color:var(--teal,#0071e3);font-weight:600}',
-    '.up-select-menu li:empty::after{content:"None";font-weight:400;color:var(--muted-2,rgba(60,60,67,.4))}'
-  ].join('\n');
-
-  function injectStyle(){
-    if(document.getElementById(STYLE_ID))return;
-    var style=document.createElement('style');
-    style.id=STYLE_ID;
-    style.textContent=CSS;
-    document.head.appendChild(style);
-  }
-
-  var valueDesc=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value');
-  var openWrap=null;
-
-  function isSkipped(select){
-    return select.multiple||select.size>1||!!select.querySelector('optgroup')||select.hasAttribute('data-no-swift-picker');
-  }
-  function isHiddenSelect(select){
-    return select.hidden||select.style.display==='none';
-  }
-  function signature(select){
-    var out='';
-    for(var i=0;i<select.options.length;i++){
-      var option=select.options[i];
-      out+=option.value+'|'+option.textContent+'|'+(option.hidden?1:0)+'|'+(option.disabled?1:0)+';';
-    }
-    return out+(select.disabled?1:0);
-  }
-
-  function closeAll(){
-    if(!openWrap)return;
-    openWrap.classList.remove('swift-picker-open');
-    openWrap.up.menu.hidden=true;
-    openWrap=null;
-  }
-
-  function position(wrap){
-    var menu=wrap.up.menu,rect=wrap.getBoundingClientRect();
-    menu.style.width=Math.max(rect.width,120)+'px';
-    menu.hidden=false;
-    var height=menu.offsetHeight,top=rect.bottom+4;
-    if(top+height>window.innerHeight-8&&rect.top-4-height>8)top=rect.top-4-height;
-    menu.style.left=Math.max(8,Math.min(rect.left,window.innerWidth-rect.width-8))+'px';
-    menu.style.top=top+'px';
-  }
-
-  function open(wrap){
-    if(wrap.up.select.disabled)return;
-    if(openWrap===wrap){closeAll();return;}
-    closeAll();
-    rebuild(wrap);
-    openWrap=wrap;
-    wrap.classList.add('swift-picker-open');
-    position(wrap);
-    var active=wrap.up.menu.querySelector('.up-selected')||wrap.up.menu.querySelector('li');
-    if(active)wrap.up.menu.scrollTop=Math.max(0,active.offsetTop-wrap.up.menu.clientHeight/2+active.offsetHeight/2);
-  }
-
-  function rebuild(wrap){
-    var select=wrap.up.select,menu=wrap.up.menu,html='';
-    for(var i=0;i<select.options.length;i++){
-      var option=select.options[i];
-      if(option.hidden)continue;
-      html+='<li data-index="'+i+'" class="'+(option.selected?'up-selected':'')+(option.disabled?' up-disabled':'')+'" role="option">'+option.textContent.replace(/[&<>]/g,function(ch){return ch==='&'?'&amp;':ch==='<'?'&lt;':'&gt;';})+'</li>';
-    }
-    menu.innerHTML=html||'<li class="up-empty"></li>';
-    wrap.up.sig=signature(select);
-  }
-
-  function refresh(wrap){
-    var select=wrap.up.select;
-    wrap.hidden=isHiddenSelect(select);
-    wrap.classList.toggle('swift-picker-disabled',select.disabled);
-    var option=select.options[select.selectedIndex];
-    wrap.up.value.textContent=option?option.textContent:'';
-    if(signature(select)!==wrap.up.sig)rebuild(wrap);
-    else{
-      var items=wrap.up.menu.children;
-      for(var i=0;i<items.length;i++){
-        if(items[i].dataset.index===undefined)continue;
-        items[i].classList.toggle('up-selected',!!select.options[Number(items[i].dataset.index)]?.selected);
-      }
-    }
-    if(openWrap===wrap)position(wrap);
-  }
-
-  function pick(wrap,index){
-    var select=wrap.up.select;
-    valueDesc.set.call(select,select.options[index].value);
-    closeAll();
-    refresh(wrap);
-    select.dispatchEvent(new Event('change',{bubbles:true}));
-  }
-
-  function upgrade(select){
-    if(select.dataset.swiftPicker||isSkipped(select)||isHiddenSelect(select))return;
-    select.dataset.swiftPicker='1';
-    var wrap=document.createElement('div');
-    wrap.className=('swift-picker '+(select.className||'')).trim();
-    wrap.tabIndex=0;
-    wrap.setAttribute('role','combobox');
-    if(select.style.width)wrap.style.width=select.style.width;
-    select.parentNode.insertBefore(wrap,select);
-    wrap.appendChild(select);
-    select.classList.add('up-native-select');
-    var selection=document.createElement('span');
-    selection.className='swift-picker-selection';
-    var value=document.createElement('span');
-    value.className='up-select-value';
-    selection.appendChild(value);
-    selection.insertAdjacentHTML('beforeend',ARROW);
-    wrap.appendChild(selection);
-    var menu=document.createElement('ul');
-    menu.className='up-select-menu';
-    menu.hidden=true;
-    document.body.appendChild(menu);
-    wrap.up={select:select,menu:menu,value:value,sig:''};
-
-    Object.defineProperty(select,'value',{
-      configurable:true,
-      get:function(){return valueDesc.get.call(this);},
-      set:function(next){valueDesc.set.call(this,next);queueRefresh(select);}
-    });
-
-    wrap.addEventListener('click',function(event){event.preventDefault();open(wrap);});
-    wrap.addEventListener('keydown',function(event){
-      if(event.key==='Enter'||event.key===' '){event.preventDefault();open(wrap);return;}
-      if(event.key==='Escape'){closeAll();return;}
-      if(event.key!=='ArrowDown'&&event.key!=='ArrowUp')return;
-      event.preventDefault();
-      if(!wrap.classList.contains("swift-picker-open")){open(wrap);return;}
-      var items=[].slice.call(wrap.up.menu.children).filter(function(item){return !item.classList.contains('up-empty');});
-      if(!items.length)return;
-      var current=items.findIndex(function(item){return item.classList.contains('up-active');});
-      var next=event.key==='ArrowDown'?Math.min(items.length-1,current+1):Math.max(0,current<0?items.length-1:current-1);
-      items.forEach(function(item,index){item.classList.toggle('up-active',index===next);});
-    });
-    menu.addEventListener('mousedown',function(event){event.preventDefault();});
-    menu.addEventListener('click',function(event){
-      var item=event.target.closest('li');
-      if(item&&item.dataset.index!==undefined)pick(wrap,Number(item.dataset.index));
-    });
-    select.addEventListener('change',function(){queueRefresh(select);});
-
-    new MutationObserver(function(){queueRefresh(select);}).observe(select,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','disabled','class','style']});
-    refresh(wrap);
-  }
-
-  var pending=new Set();
-  function queueRefresh(select){
-    if(pending.has(select))return;
-    pending.add(select);
-    Promise.resolve().then(function(){
-      pending.delete(select);
-      var wrap=select.parentElement;
-      if(wrap&&wrap.up&&wrap.up.select===select)refresh(wrap);
-      else if(!select.dataset.swiftPicker)upgrade(select);
-    });
-  }
-
-  function scan(root){
-    (root||document).querySelectorAll('select').forEach(function(select){upgrade(select);});
-  }
-
-  document.addEventListener('pointerdown',function(event){
-    if(openWrap&&!openWrap.contains(event.target)&&!openWrap.up.menu.contains(event.target))closeAll();
-  },true);
-  document.addEventListener('keydown',function(event){
-    if(event.key==='Escape')closeAll();
-  });
-  document.addEventListener('scroll',function(){
-    if(openWrap)position(openWrap);
-  },true);
-  window.addEventListener('resize',function(){
-    if(openWrap)position(openWrap);
-  });
-  document.addEventListener('reset',function(event){
-    var form=event.target;
-    if(!(form instanceof HTMLFormElement))return;
-    Promise.resolve().then(function(){form.querySelectorAll('select').forEach(queueRefresh);});
-  },true);
-
-  new MutationObserver(function(records){
-    for(var i=0;i<records.length;i++){
-      var node=records[i].target;
-      if(records[i].type==='attributes'){
-        if(node.tagName==='SELECT')queueRefresh(node);
-        continue;
-      }
-      records[i].addedNodes.forEach(function(added){
-        if(added.nodeType!==1)return;
-        if(added.tagName==='SELECT')upgrade(added);
-        else if(added.querySelectorAll)added.querySelectorAll('select').forEach(function(select){upgrade(select);});
-      });
-    }
-  }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','style','class']});
-
-  injectStyle();
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){scan();});
-  else scan();
-  window.upUpgradeSelects=scan;
-})();
-  </script>
-  <script>
-    const root=document.documentElement,settingsButton=document.querySelector('#settings-button'),settingsMenu=document.querySelector('#settings-menu'),darkMode=document.querySelector('#dark-mode'),ultraDark=document.querySelector('#ultra-dark'),ultraDarkRow=document.querySelector('#ultra-dark-row'),languageSelect=document.querySelector('#language-select'),copyToast=document.querySelector('#copy-toast');
+    const root=document.documentElement,settingsButton=document.querySelector('#settings-button'),settingsMenu=document.querySelector('#settings-menu'),darkMode=document.querySelector('#dark-mode'),languageSelect=document.querySelector('#language-select'),copyToast=document.querySelector('#copy-toast');
     const messages={
-      en:{title:'Subscription info',settings:'Panel Settings',dark:'Dark',ultraDark:'Ultra Dark',language:'Language',subscription:'Subscription',subscriptionId:'Subscription ID',status:'Status',downloaded:'Downloaded',uploaded:'Uploaded',usage:'Usage',totalQuota:'Total quota',lastOnline:'Last Online',expiry:'Expiry',Unlimited:'Unlimited',Active:'Active',Expired:'Expired',Never:'Never','No expiry':'No expiry',copied:'Copied',importCaesar:'Import to Clash Caesar'},
-      'zh-CN':{title:'订阅信息',settings:'面板设置',dark:'暗色',ultraDark:'超暗色',language:'语言',subscription:'订阅',subscriptionId:'订阅 ID',status:'状态',downloaded:'已下载',uploaded:'已上传',usage:'已用流量',totalQuota:'总流量',lastOnline:'最后在线',expiry:'到期时间',Unlimited:'不限量',Active:'有效',Expired:'已过期',Never:'从未在线','No expiry':'永不过期',copied:'已复制',importCaesar:'导入到 Clash Caesar'},
-      'zh-TW':{title:'訂閱資訊',settings:'面板設定',dark:'深色',ultraDark:'極暗',language:'語言',subscription:'訂閱',subscriptionId:'訂閱 ID',status:'狀態',downloaded:'已下載',uploaded:'已上傳',usage:'已用流量',totalQuota:'總流量',lastOnline:'最後上線',expiry:'到期時間',Unlimited:'不限流量',Active:'有效',Expired:'已過期',Never:'從未上線','No expiry':'永不過期',copied:'已複製',importCaesar:'匯入到 Clash Caesar'},
-      ja:{title:'サブスクリプション情報',settings:'パネル設定',dark:'ダーク',ultraDark:'ウルトラダーク',language:'言語',subscription:'サブスクリプション',subscriptionId:'サブスクリプション ID',status:'ステータス',downloaded:'ダウンロード',uploaded:'アップロード',usage:'使用量',totalQuota:'総通信量',lastOnline:'最終オンライン',expiry:'有効期限',Unlimited:'無制限',Active:'有効',Expired:'期限切れ',Never:'接続歴なし','No expiry':'無期限',copied:'コピー済み',importCaesar:'Clash Caesar にインポート'},
-      ru:{title:'Информация о подписке',settings:'Настройки панели',dark:'Тёмная',ultraDark:'Очень тёмная',language:'Язык',subscription:'Подписка',subscriptionId:'ID подписки',status:'Статус',downloaded:'Загружено',uploaded:'Отправлено',usage:'Использовано',totalQuota:'Общий лимит',lastOnline:'Последний онлайн',expiry:'Срок действия',Unlimited:'Без ограничений',Active:'Активна',Expired:'Истекла',Never:'Никогда','No expiry':'Без срока',copied:'Скопировано',importCaesar:'Импорт в Clash Caesar'},
-      fa:{title:'اطلاعات اشتراک',settings:'تنظیمات پنل',dark:'تیره',ultraDark:'تیرهٔ کامل',language:'زبان',subscription:'اشتراک',subscriptionId:'شناسه اشتراک',status:'وضعیت',downloaded:'دریافت‌شده',uploaded:'ارسال‌شده',usage:'مصرف‌شده',totalQuota:'سهمیه کل',lastOnline:'آخرین فعالیت',expiry:'انقضا',Unlimited:'بدون محدودیت',Active:'فعال',Expired:'منقضی‌شده',Never:'هرگز','No expiry':'بدون انقضا',copied:'کپی شد',importCaesar:'وارد کردن به Clash Caesar'},
-      vi:{title:'Thông tin đăng ký',settings:'Cài đặt bảng điều khiển',dark:'Tối',ultraDark:'Tối sâu',language:'Ngôn ngữ',subscription:'Gói đăng ký',subscriptionId:'ID gói đăng ký',status:'Trạng thái',downloaded:'Đã tải xuống',uploaded:'Đã tải lên',usage:'Đã sử dụng',totalQuota:'Tổng hạn mức',lastOnline:'Trực tuyến lần cuối',expiry:'Hết hạn',Unlimited:'Không giới hạn',Active:'Đang hoạt động',Expired:'Đã hết hạn',Never:'Chưa từng','No expiry':'Không hết hạn',copied:'Đã sao chép',importCaesar:'Nhập vào Clash Caesar'},
-      es:{title:'Información de suscripción',settings:'Ajustes del panel',dark:'Oscuro',ultraDark:'Muy oscuro',language:'Idioma',subscription:'Suscripción',subscriptionId:'ID de suscripción',status:'Estado',downloaded:'Descargado',uploaded:'Subido',usage:'Uso',totalQuota:'Cuota total',lastOnline:'Última conexión',expiry:'Caducidad',Unlimited:'Sin límite',Active:'Activa',Expired:'Caducada',Never:'Nunca','No expiry':'Sin caducidad',copied:'Copiado',importCaesar:'Importar a Clash Caesar'},
-      tr:{title:'Abonelik bilgileri',settings:'Panel Ayarları',dark:'Koyu',ultraDark:'Çok Koyu',language:'Dil',subscription:'Abonelik',subscriptionId:'Abonelik Kimliği',status:'Durum',downloaded:'İndirilen',uploaded:'Yüklenen',usage:'Kullanım',totalQuota:'Toplam kota',lastOnline:'Son Çevrimiçi',expiry:'Son Kullanma',Unlimited:'Sınırsız',Active:'Etkin',Expired:'Süresi dolmuş',Never:'Hiçbir zaman','No expiry':'Süresiz',copied:'Kopyalandı',importCaesar:"Clash Caesar'a aktar"},
-      uk:{title:'Інформація про підписку',settings:'Налаштування панелі',dark:'Темна',ultraDark:'Дуже темна',language:'Мова',subscription:'Підписка',subscriptionId:'ID підписки',status:'Статус',downloaded:'Завантажено',uploaded:'Вивантажено',usage:'Використано',totalQuota:'Загальний ліміт',lastOnline:'Останній онлайн',expiry:'Термін дії',Unlimited:'Безлімітний',Active:'Активна',Expired:'Закінчилася',Never:'Ніколи','No expiry':'Безстроково',copied:'Скопійовано',importCaesar:'Імпорт у Clash Caesar'},
-      'pt-BR':{title:'Informações da Assinatura',settings:'Configurações do Painel',dark:'Escuro',ultraDark:'Muito Escuro',language:'Idioma',subscription:'Assinatura',subscriptionId:'ID da Assinatura',status:'Status',downloaded:'Baixado',uploaded:'Enviado',usage:'Uso',totalQuota:'Cota total',lastOnline:'Última conexão',expiry:'Validade',Unlimited:'Ilimitado',Active:'Ativa',Expired:'Expirada',Never:'Nunca','No expiry':'Sem expiração',copied:'Copiado',importCaesar:'Importar para o Clash Caesar'}
+      en:{title:'Subscription info',settings:'Panel Settings',dark:'Dark',language:'Language',subscription:'Subscription',subscriptionId:'Subscription ID',status:'Status',downloaded:'Downloaded',uploaded:'Uploaded',usage:'Usage',totalQuota:'Total quota',lastOnline:'Last Online',expiry:'Expiry',Unlimited:'Unlimited',Active:'Active',Expired:'Expired',Never:'Never','No expiry':'No expiry',copied:'Copied',Online:'Online',Offline:'Offline',Pending:'Pending',Unknown:'Unknown',copyLink:'Copy link',importCaesar:'Import to Clash Caesar'},
+      'zh-CN':{title:'订阅信息',settings:'面板设置',dark:'暗色',language:'语言',subscription:'订阅',subscriptionId:'订阅 ID',status:'状态',downloaded:'已下载',uploaded:'已上传',usage:'已用流量',totalQuota:'总流量',lastOnline:'最后在线',expiry:'到期时间',Unlimited:'不限量',Active:'有效',Expired:'已过期',Never:'从未在线','No expiry':'永不过期',copied:'已复制',Online:'在线',Offline:'离线',Pending:'待应用',Unknown:'未知',copyLink:'复制链接',importCaesar:'导入到 Clash Caesar'},
+      'zh-TW':{title:'訂閱資訊',settings:'面板設定',dark:'深色',language:'語言',subscription:'訂閱',subscriptionId:'訂閱 ID',status:'狀態',downloaded:'已下載',uploaded:'已上傳',usage:'已用流量',totalQuota:'總流量',lastOnline:'最後上線',expiry:'到期時間',Unlimited:'不限流量',Active:'有效',Expired:'已過期',Never:'從未上線','No expiry':'永不過期',copied:'已複製',Online:'上線',Offline:'離線',Pending:'待套用',Unknown:'未知',copyLink:'複製連結',importCaesar:'匯入到 Clash Caesar'},
+      ja:{title:'サブスクリプション情報',settings:'パネル設定',dark:'ダーク',language:'言語',subscription:'サブスクリプション',subscriptionId:'サブスクリプション ID',status:'ステータス',downloaded:'ダウンロード',uploaded:'アップロード',usage:'使用量',totalQuota:'総通信量',lastOnline:'最終オンライン',expiry:'有効期限',Unlimited:'無制限',Active:'有効',Expired:'期限切れ',Never:'接続歴なし','No expiry':'無期限',copied:'コピー済み',Online:'オンライン',Offline:'オフライン',Pending:'適用待ち',Unknown:'不明',copyLink:'リンクをコピー',importCaesar:'Clash Caesar にインポート'},
+      ru:{title:'Информация о подписке',settings:'Настройки панели',dark:'Тёмная',language:'Язык',subscription:'Подписка',subscriptionId:'ID подписки',status:'Статус',downloaded:'Загружено',uploaded:'Отправлено',usage:'Использовано',totalQuota:'Общий лимит',lastOnline:'Последний онлайн',expiry:'Срок действия',Unlimited:'Без ограничений',Active:'Активна',Expired:'Истекла',Never:'Никогда','No expiry':'Без срока',copied:'Скопировано',Online:'В сети',Offline:'Не в сети',Pending:'Ожидание применения',Unknown:'Неизвестно',copyLink:'Копировать ссылку',importCaesar:'Импорт в Clash Caesar'},
+      fa:{title:'اطلاعات اشتراک',settings:'تنظیمات پنل',dark:'تیره',language:'زبان',subscription:'اشتراک',subscriptionId:'شناسه اشتراک',status:'وضعیت',downloaded:'دریافت‌شده',uploaded:'ارسال‌شده',usage:'مصرف‌شده',totalQuota:'سهمیه کل',lastOnline:'آخرین فعالیت',expiry:'انقضا',Unlimited:'بدون محدودیت',Active:'فعال',Expired:'منقضی‌شده',Never:'هرگز','No expiry':'بدون انقضا',copied:'کپی شد',Online:'آنلاین',Offline:'آفلاین',Pending:'در انتظار اعمال',Unknown:'نامشخص',copyLink:'کپی پیوند',importCaesar:'وارد کردن به Clash Caesar'},
+      vi:{title:'Thông tin đăng ký',settings:'Cài đặt bảng điều khiển',dark:'Tối',language:'Ngôn ngữ',subscription:'Gói đăng ký',subscriptionId:'ID gói đăng ký',status:'Trạng thái',downloaded:'Đã tải xuống',uploaded:'Đã tải lên',usage:'Đã sử dụng',totalQuota:'Tổng hạn mức',lastOnline:'Trực tuyến lần cuối',expiry:'Hết hạn',Unlimited:'Không giới hạn',Active:'Đang hoạt động',Expired:'Đã hết hạn',Never:'Chưa từng','No expiry':'Không hết hạn',copied:'Đã sao chép',Online:'Trực tuyến',Offline:'Ngoại tuyến',Pending:'Chờ áp dụng',Unknown:'Không rõ',copyLink:'Sao chép liên kết',importCaesar:'Nhập vào Clash Caesar'},
+      es:{title:'Información de suscripción',settings:'Ajustes del panel',dark:'Oscuro',language:'Idioma',subscription:'Suscripción',subscriptionId:'ID de suscripción',status:'Estado',downloaded:'Descargado',uploaded:'Subido',usage:'Uso',totalQuota:'Cuota total',lastOnline:'Última conexión',expiry:'Caducidad',Unlimited:'Sin límite',Active:'Activa',Expired:'Caducada',Never:'Nunca','No expiry':'Sin caducidad',copied:'Copiado',Online:'En línea',Offline:'Sin conexión',Pending:'Pendiente de aplicar',Unknown:'Desconocido',copyLink:'Copiar enlace',importCaesar:'Importar a Clash Caesar'},
+      tr:{title:'Abonelik bilgileri',settings:'Panel Ayarları',dark:'Koyu',language:'Dil',subscription:'Abonelik',subscriptionId:'Abonelik Kimliği',status:'Durum',downloaded:'İndirilen',uploaded:'Yüklenen',usage:'Kullanım',totalQuota:'Toplam kota',lastOnline:'Son Çevrimiçi',expiry:'Son Kullanma',Unlimited:'Sınırsız',Active:'Etkin',Expired:'Süresi dolmuş',Never:'Hiçbir zaman','No expiry':'Süresiz',copied:'Kopyalandı',Online:'Çevrimiçi',Offline:'Çevrimdışı',Pending:'Uygulama bekleniyor',Unknown:'Bilinmiyor',copyLink:'Bağlantıyı kopyala',importCaesar:"Clash Caesar'a aktar"},
+      uk:{title:'Інформація про підписку',settings:'Налаштування панелі',dark:'Темна',language:'Мова',subscription:'Підписка',subscriptionId:'ID підписки',status:'Статус',downloaded:'Завантажено',uploaded:'Вивантажено',usage:'Використано',totalQuota:'Загальний ліміт',lastOnline:'Останній онлайн',expiry:'Термін дії',Unlimited:'Безлімітний',Active:'Активна',Expired:'Закінчилася',Never:'Ніколи','No expiry':'Безстроково',copied:'Скопійовано',Online:'У мережі',Offline:'Поза мережею',Pending:'Очікує застосування',Unknown:'Невідомо',copyLink:'Копіювати посилання',importCaesar:'Імпорт у Clash Caesar'},
+      'pt-BR':{title:'Informações da Assinatura',settings:'Configurações do Painel',dark:'Escuro',language:'Idioma',subscription:'Assinatura',subscriptionId:'ID da Assinatura',status:'Status',downloaded:'Baixado',uploaded:'Enviado',usage:'Uso',totalQuota:'Cota total',lastOnline:'Última conexão',expiry:'Validade',Unlimited:'Ilimitado',Active:'Ativa',Expired:'Expirada',Never:'Nunca','No expiry':'Sem expiração',copied:'Copiado',Online:'Online',Offline:'Offline',Pending:'Aguardando aplicação',Unknown:'Desconhecido',copyLink:'Copiar link',importCaesar:'Importar para o Clash Caesar'}
     };
     /* Apple Dynamic Island 成功状态提示图标 */
     const CHECK_ICON='<svg class="sf-symbol" viewBox="64 64 896 896" fill="currentColor" aria-hidden="true"><path d="M699 353h-46.9c-10.2 0-19.9 4.9-25.9 13.3L469 584.3l-71.2-98.8c-6-8.3-15.6-13.3-25.9-13.3H325c-6.5 0-10.3 7.4-6.5 12.7l124.6 172.8a31.8 31.8 0 0 0 51.7 0l210.6-292c3.9-5.3.1-12.7-6.4-12.7z"/><path d="M512 64C264.6 64 64 264.6 64 512s200.6 448 448 448 448-200.6 448-448S759.4 64 512 64zm0 820c-205.4 0-372-166.6-372-372s166.6-372 372-372 372 166.6 372 372-166.6 372-372 372z"/></svg>';
@@ -333,17 +106,17 @@
     function showCopied(){copyToast.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>copyToast.classList.remove('show'),1400);}
     const copy=async value=>{try{await navigator.clipboard.writeText(value)}catch{const el=document.createElement('textarea');el.value=value;document.body.appendChild(el);el.select();document.execCommand('copy');el.remove();}showCopied();};
     const subURL=document.querySelector('#sub-qr').dataset.url;
-    new QRious({element:document.querySelector('#sub-qr'),value:subURL,size:230,level:'M'});
+    new QRious({element:document.querySelector('#sub-qr'),value:subURL,size:230,level:'M',background:getComputedStyle(root).getPropertyValue('--qr-paper').trim(),foreground:getComputedStyle(root).getPropertyValue('--qr-ink').trim()});
     document.querySelector('#sub-qr').onclick=()=>copy(subURL);document.querySelector('#sub-url').onclick=()=>copy(subURL);
-    for(const el of document.querySelectorAll('canvas[data-url],.url,[data-copy]')){
+    for(const el of document.querySelectorAll('canvas[data-url],.url')){
       el.tabIndex=0;el.setAttribute('role','button');
       el.setAttribute('aria-label','Copy / 复制 '+(el.dataset.url||el.dataset.copy||el.textContent).trim());
       el.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();el.click();}});
     }
     const clashQR=document.querySelector('#clash-qr');
-    if(clashQR){const clashURL=clashQR.dataset.url;new QRious({element:clashQR,value:clashURL,size:230,level:'M'});clashQR.onclick=()=>copy(clashURL);document.querySelector('#clash-url').onclick=()=>copy(clashURL);
+    if(clashQR){const clashURL=clashQR.dataset.url;new QRious({element:clashQR,value:clashURL,size:230,level:'M',background:getComputedStyle(root).getPropertyValue('--qr-paper').trim(),foreground:getComputedStyle(root).getPropertyValue('--qr-ink').trim()});clashQR.onclick=()=>copy(clashURL);document.querySelector('#clash-url').onclick=()=>copy(clashURL);
       /* Clash Caesar 深链：用它专用的 clash-caesar:// 协议（clash:// 会被同时安装的其它客户端抢走），客户端未安装时浏览器不会有反应 */
-      const caesar=document.querySelector('#caesar-import');if(caesar)caesar.onclick=()=>{const name=caesar.dataset.name||location.hostname;location.href='clash-caesar://install-config?url='+encodeURIComponent(clashURL)+'&name='+encodeURIComponent(name);};}
+      const caesar=document.querySelector('#caesar-import');if(caesar){const name=caesar.dataset.name||location.hostname;caesar.href='clash-caesar://install-config?url='+encodeURIComponent(clashURL)+'&name='+encodeURIComponent(name);}}
     document.querySelectorAll('[data-copy]').forEach(node=>node.onclick=()=>copy(node.dataset.copy));
     const clientMenus={
       android:[{label:'V2Box',suffix:'/v2box'},{label:'V2RayNG',suffix:'/v2rayng'},{label:'Sing-box',suffix:'/sing-box'},{label:'V2RayTun',suffix:'/v2raytun'},{label:'NPV Tunnel',suffix:'/npvtunnel'},{label:'Happ',suffix:'/happ'},{label:'Surfboard',suffix:'/surfboard'}],
@@ -370,12 +143,6 @@
     /* 订阅页的语言只存在访问者自己的浏览器里，不改面板的全局语言 */
     languageSelect.addEventListener('change',()=>applyLanguage(languageSelect.value));
     UPTheme.sync();applyLanguage(storage.get('up-language')||root.dataset.defaultLanguage||'zh-CN');
-    /* Apple Design 主题切换：在主题控件上 mousedown 关掉过渡，mouseleave/touchend 恢复 */
-    for(const option of document.querySelectorAll('.theme-option')){
-      option.addEventListener('mousedown',()=>root.setAttribute('data-theme-animations','off'));
-      option.addEventListener('mouseleave',()=>root.removeAttribute('data-theme-animations'));
-      option.addEventListener('touchend',()=>root.removeAttribute('data-theme-animations'));
-    }
   </script>
 </body>
 </html>

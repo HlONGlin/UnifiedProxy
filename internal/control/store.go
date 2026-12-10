@@ -28,6 +28,7 @@ type Node struct {
 	EncryptionPublicKey string              `json:"encryptionPublicKey,omitempty"`
 	CreatedAt           time.Time           `json:"createdAt"`
 	LastSeen            time.Time           `json:"lastSeen"`
+	LatencyMS           int64               `json:"latencyMs,omitempty"`
 	Revoked             bool                `json:"revoked"`
 	NeedsUpgrade        bool                `json:"needsUpgrade"`
 	Status              fleet.Status        `json:"status"`
@@ -438,10 +439,13 @@ type SubscriptionNode struct {
 	Sidecars                  []fleet.Sidecar
 	Traffic                   map[string]fleet.Usage
 	Applied                   bool
+	Online                    bool
+	Running                   bool
 }
 
 func (s *Store) SubscriptionNodes(cachedDigests map[string]string) []SubscriptionNode {
 	s.mu.Lock()
+	now := time.Now()
 	out := make([]SubscriptionNode, 0, len(s.disk.Nodes))
 	for _, node := range s.disk.Nodes {
 		desired := node.Desired
@@ -452,6 +456,8 @@ func (s *Store) SubscriptionNodes(cachedDigests map[string]string) []Subscriptio
 			ID: node.ID, Name: node.Name, Address: node.EffectiveAddress(), Digest: desired.Digest,
 			Traffic: maps.Clone(node.Status.Traffic),
 			Applied: node.Status.Revision == desired.Revision && node.Status.Digest == desired.Digest,
+			Online:  node.Online(now),
+			Running: node.Status.Running,
 		}
 		if desired.Digest == "" || cachedDigests[node.ID] != desired.Digest {
 			view.Model = slices.Clone(desired.Model)
@@ -537,7 +543,13 @@ func queueWithID(d *diskState, taskID, id, kind, key string, payload json.RawMes
 			return nil, errors.New("task queue full")
 		}
 	}
-	t := &fleet.Task{ID: taskID, NodeID: id, Kind: kind, IdempotencyKey: key, Payload: payload, Encrypted: encrypted, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(ttl), Status: "pending"}
+	createdAt := time.Now().UTC()
+	for _, queued := range d.Tasks {
+		if !queued.CreatedAt.Before(createdAt) {
+			createdAt = queued.CreatedAt.Add(time.Nanosecond)
+		}
+	}
+	t := &fleet.Task{ID: taskID, NodeID: id, Kind: kind, IdempotencyKey: key, Payload: payload, Encrypted: encrypted, CreatedAt: createdAt, ExpiresAt: createdAt.Add(ttl), Status: "pending"}
 	d.Tasks[t.ID] = t
 	audit(d, "task-queued:"+kind, id)
 	return t, nil
@@ -578,6 +590,25 @@ func (s *Store) EnqueueEncrypted(id, taskID, kind string, payload json.RawMessag
 	}
 	return out, err
 }
+
+var ErrDesiredRevisionChanged = errors.New("node policy revision has changed")
+
+func (s *Store) RetryDesired(id string, revision uint64) (*fleet.DesiredState, error) {
+	var out *fleet.DesiredState
+	err := s.change(func(d *diskState) error {
+		n := d.Nodes[id]
+		if n == nil || n.Revoked || n.Desired == nil || n.Desired.Revision != revision {
+			return ErrDesiredRevisionChanged
+		}
+		out = clone(n.Desired)
+		return reconcileDesired(d, id, true)
+	})
+	if err == nil {
+		s.notify()
+	}
+	return out, err
+}
+
 func (s *Store) SetDesired(id string, state fleet.DesiredState) (*fleet.DesiredState, error) {
 	var out *fleet.DesiredState
 	err := s.change(func(d *diskState) error {
@@ -711,7 +742,7 @@ func (s *Store) UpdateStatus(id string, status fleet.Status, key ...string) erro
 }
 
 // Heartbeat updates presence only, so a slow task cannot erase fresh runtime data.
-func (s *Store) Heartbeat(id, publicIP, key string) error {
+func (s *Store) Heartbeat(id, publicIP, key string, latencyMS ...int64) error {
 	return s.change(func(d *diskState) error {
 		n := d.Nodes[id]
 		if err := checkIdentity(n, []string{key}); err != nil {
@@ -721,6 +752,9 @@ func (s *Store) Heartbeat(id, publicIP, key string) error {
 			n.SeenIP = ip
 		}
 		n.LastSeen = time.Now().UTC()
+		if len(latencyMS) > 0 {
+			n.LatencyMS = min(10_000, max(0, latencyMS[0]))
+		}
 		return nil
 	})
 }

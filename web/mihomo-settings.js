@@ -31,10 +31,12 @@
     ensureFinalMatch();
     if(app.currentView==='mihomo')render();
   }
-  function markDirty(){dirty=true;root.classList.add('mihomo-dirty');syncButtons();render();}
+  function markDirty(){dirty=true;root.classList.add('mihomo-dirty');syncButtons();render();window.UPInspectors?.changed();}
   function syncButtons(){
-    $('#mihomo-save').disabled=!dirty;
-    $('#mihomo-restart').disabled=dirty;
+    const busy=window.UPInspectors?.busy?.()||false;
+    root.inert=busy;
+    $('#mihomo-save').disabled=busy||!dirty;
+    $('#mihomo-restart').disabled=busy||dirty;
   }
   function setTab(tab){
     currentTab=tab;
@@ -422,19 +424,20 @@
   }
   async function testOutbound(button){
     const name=button.dataset.testOutbound;
+    const signal=app.workspaceController?.signal;
     button.disabled=true;delayResults.set(name,'Testing');
     renderOutbounds();
     try{
       let result=await api('/api/mihomo/outbound/delay',{method:'POST',body:JSON.stringify({name})});
       if(result.kind==='outbound-delay'&&result.id){
         const taskID=result.id,deadline=Date.now()+65000;
-        while(!result.result&&Date.now()<deadline){await new Promise(resolve=>setTimeout(resolve,1000));result=await api('/api/node-tasks/'+encodeURIComponent(taskID));if(['expired','cancelled'].includes(result.status))throw new Error(result.status);}
+        while(!result.result&&Date.now()<deadline){await new Promise(resolve=>setTimeout(resolve,1000));signal?.throwIfAborted();result=await api('/api/node-tasks/'+encodeURIComponent(taskID));if(['expired','cancelled'].includes(result.status))throw new Error(result.status);}
         if(!result.result)throw new Error((window.upGetLang?.()||'zh-CN').startsWith('zh')?'等待子服务器响应超时，请查看舰队任务记录。':'Timed out waiting for the server; see fleet task history.');
         if(result.result.status!=='success')throw new Error(result.result.error||result.result.status);
         result=result.result.data;
       }
       delayResults.set(name,result.delay+' ms');
-    }catch(error){delayResults.set(name,error.message);}finally{if(currentTab==='outbounds')renderOutbounds();}
+    }catch(error){if(!signal?.aborted)delayResults.set(name,error.message);}finally{if(currentTab==='outbounds')renderOutbounds();}
   }
 
 
@@ -709,13 +712,17 @@
 
   async function saveSettings(){
     for(const field of $$('[data-basics-list]'))commitBasicsTags(field);
-    const button=$('#mihomo-save');button.disabled=true;
-    try{
-      const response=await api('/api/mihomo/settings',{method:'PUT',body:JSON.stringify(draft)});
-      dirty=false;root.classList.remove('mihomo-dirty');
-      if(app.state?.state){app.state.state.outbounds=clone(draft.outbounds);app.state.state.routingRules=clone(draft.routingRules);app.state.state.mihomoBasics=clone(draft.basics);app.state.state.settings.mode=draft.basics.mode;app.state.state.settings.logLevel=draft.basics.logLevel;}
-      toast(response.message||upT('mh.settingsSaved'));await refresh();
-    }catch(error){toast(error.message,true);}finally{syncButtons();}
+    await UPInspectors.apply();
+  }
+
+  function current(){return dirty?draft:null;}
+  function reset(){
+    dirty=false;
+    root.classList.remove('mihomo-dirty');
+    for(const field of $$('[data-basics-list]'))field.value='';
+    stateSignature='';
+    syncFromState();
+    syncButtons();
   }
 
   ensureModals();
@@ -732,6 +739,13 @@
   renderState=function(){baseRenderState();syncFromState();if(app.currentView==='mihomo'&&currentTab==='outbounds'&&draft.outbounds.some(item=>item.vpngate))refreshVPNGateData();};
   const baseSetView=setView;
   setView=function(name){baseSetView(name);if(name==='mihomo'){render();if(draft.outbounds.some(item=>item.vpngate))refreshVPNGateData();}};
+  document.addEventListener('up-node-changed',()=>{
+    delayResults.clear();
+    warpData=null;
+    vpngateData=null;
+    vpngateFetchedAt=0;
+    clearTimeout(vpngateTimer);
+  });
   window.addEventListener('up-langchange',()=>{
     render();
     for(const field of $$('[data-basics-list]'))renderBasicsTags(field.dataset.basicsList);
@@ -741,4 +755,5 @@
     if($('#vpngate-modal')?.classList.contains('open'))renderVPNGateModal();
   });
   setupBasics();syncFromState();setTab('basics');
+  window.UPMihomoDraft={current,reset,syncButtons};
 })();

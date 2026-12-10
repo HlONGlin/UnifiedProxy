@@ -587,7 +587,7 @@ func (a *App) subscriptionPlanSnapshot(plan subscriptionPlan, settings Settings)
 				// The client advertises its receive rate for the server's egress cap.
 				inbound.Hysteria.Up, inbound.Hysteria.Down = inbound.Hysteria.Down, inbound.Hysteria.Up
 			}
-			snapshot.Clients = append(snapshot.Clients, subscriptionClient{Inbound: inbound, Client: client, Server: node.Address})
+			snapshot.Clients = append(snapshot.Clients, subscriptionClient{Inbound: inbound, Client: client, Server: node.Address, NodeStatus: node.subscriptionStatus()})
 			break
 		}
 	}

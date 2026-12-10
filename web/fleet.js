@@ -70,25 +70,24 @@
     inbound: ['Create inbound','创建入站','建立入站','インバウンドを作成','Создать входящее подключение','ایجاد ورودی','Tạo đầu vào','Crear entrada','Gelen bağlantı oluştur','Створити вхідне підключення','Criar entrada']
   });
   const originalFetch = window.fetch.bind(window);
-  const selected = document.documentElement.dataset.nodeId || '';
-  window.UPFleet={locales,words,get selectedNode(){return selected;}};
-  if(role==='control' && document.documentElement.dataset.workspace!=='portal') {
-    window.UPServerWorkspace?.();
-    return;
-  }
-  const apiURL = path => typeof panelURL === 'function' ? panelURL('api/fleet' + path) : './api/fleet' + path;
+  window.UPFleet={locales,words,get selectedNode(){return document.documentElement.dataset.nodeId || '';}};
+  const isHost = document.documentElement.dataset.workspace === 'host';
+  if (document.documentElement.dataset.nodeId) return;
+  const controlBase = isHost ? panelBase().replace(/host\/$/, '') : panelBase();
+  const apiURL = path => controlBase + 'api/fleet' + path;
   async function request(path, body, method) {
     const response = await originalFetch(apiURL(path), {method: method || (body === undefined ? 'GET' : 'POST'), headers: {'Content-Type':'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
     if(response.status===401){location.href=panelURL('login');throw new Error('Session expired');}
     const data = await response.json(); if (!response.ok) throw new Error(data.message || String(response.status)); return data.data ?? data;
   }
   async function hostSettings(){
-    const response=await originalFetch(panelURL('api/config'));
+    const response=await originalFetch(controlBase + 'api/config');
     const data=await response.json();if(!response.ok)throw new Error(data.message||String(response.status));return data.data;
   }
-  const button = document.querySelector('#fleet-nav') || document.createElement('button'); button.type='button'; if(!button.isConnected)document.querySelector('#nav')?.insertBefore(button,document.querySelector('#sidebar-logout'));
-  const section = document.querySelector('#view-fleet') || document.createElement('section'); section.id='view-fleet'; section.classList.add('view'); if(!section.isConnected)document.querySelector('main.main')?.prepend(section);
-  const style=document.createElement('style');style.textContent='.fleet-target-control{display:flex;align-items:center;gap:8px;min-width:0}.fleet-target-control select{max-width:220px;min-width:130px;height:var(--ctl);padding:0 30px 0 10px;border:1px solid var(--stroke);border-radius:var(--radius);background:var(--surface);color:var(--text-strong);font:inherit}.fleet-target-status{max-width:150px;overflow:hidden;color:var(--muted);font-size:var(--p-caption);text-overflow:ellipsis;white-space:nowrap}.fleet-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}.fleet-block{overflow-wrap:anywhere;padding:18px;border:1px solid var(--stroke-2,#8885);border-radius:var(--radius,12px);margin:16px 0;background:var(--surface,transparent)}.fleet-block input,.fleet-block select,.fleet-block textarea{padding:8px;border:1px solid var(--stroke-2,#8885);border-radius:6px;background:var(--bg,transparent);color:inherit}.fleet-block textarea{width:100%;min-height:100px;box-sizing:border-box;font-family:monospace}.fleet-scroll{overflow:auto}.fleet-grid{min-width:880px;width:100%;border-collapse:collapse}.fleet-grid th,.fleet-grid td{padding:10px;text-align:start;border-bottom:1px solid var(--stroke-2,#8885)}.fleet-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:12px;margin:16px 0}.fleet-node-card{min-width:0;padding:16px;border:1px solid var(--stroke-2,#8885);border-radius:8px;background:var(--surface,transparent)}.fleet-node-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.fleet-node-title{margin:0;font-size:var(--p-title-sm,18px);overflow-wrap:anywhere}.fleet-node-meta{display:grid;gap:6px;margin:12px 0;color:var(--muted);font-size:var(--p-body-sm)}.fleet-node-card input:not([type=checkbox]){width:100%;min-width:0;box-sizing:border-box;padding:8px;border:1px solid var(--stroke-2,#8885);border-radius:6px;background:var(--bg,transparent);color:inherit}.fleet-node-state{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.fleet-node-state::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--red,#d44)}.fleet-node-state[data-online="true"]::before{background:var(--green,#29865b)}.fleet-enrollment{margin-top:12px;padding-top:12px;border-top:1px solid var(--stroke-2,#8885)}.fleet-enrollment code{display:block;max-height:100px;overflow:auto;padding:10px;background:var(--bg,transparent);overflow-wrap:anywhere;white-space:pre-wrap}.fleet-result{white-space:pre-wrap;overflow-wrap:anywhere;max-height:400px;overflow:auto}.fleet-error{color:var(--red,#d44)}@media(max-width:700px){.fleet-target-status{display:none}.fleet-target-control select{max-width:150px;min-width:100px}}';if(role!=='control')document.head.append(style);
+  const button = document.querySelector('#fleet-nav') || document.createElement('button'); button.type='button'; if(!isHost&&!button.isConnected)document.querySelector('#nav')?.append(button);
+  const section = isHost ? document.createElement('div') : document.querySelector('#view-fleet') || document.createElement('section');
+  if (isHost) { section.id='host-fleet-tools'; document.querySelector('#backup-tools').append(section); }
+  else { section.id='view-fleet'; section.classList.add('view'); if(!section.isConnected)document.querySelector('main.main')?.prepend(section); }
   let fleet=null, workspace;
   button.dataset.view='fleet';
   function element(tag,text,parent,props={}){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;Object.assign(el,props);parent?.append(el);return el;}
@@ -96,7 +95,7 @@
   function output(data,error=false){if(role==='control'&&workspace){workspace.output(data,error);return;}const el=section.querySelector('#fleet-output');if(el){el.textContent=typeof data==='string'?data:JSON.stringify(data,null,2);el.classList.toggle('fleet-error',error);}}
   function input(label,parent,type='text'){const box=element('label',t(label)+' ',parent);return element('input',undefined,box,{type});}
   async function selectTarget(value,view='dashboard'){
-    location.href=panelURL('nodes/'+encodeURIComponent(value)+'/')+(view&&view!=='dashboard'?'#'+view:'');
+    location.href=controlBase+'nodes/'+encodeURIComponent(value)+'/'+(view&&view!=='dashboard'?'#'+view:'');
     return false;
   }
   async function load(){
@@ -118,17 +117,32 @@
     field.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;opacity:0';
     field.select();const copied=document.execCommand('copy');field.remove();previous?.focus();if(!copied)throw new Error('Clipboard access is unavailable');
   }
-  button.addEventListener('click',()=>load().catch(()=>{}));
   function render(){
     if(role==='control'){
-      workspace ||= window.UPFleetWorkspace({request,load,selectTarget,hostSettings,t,copyText});
+      const initial = !workspace;
+      workspace ||= window.UPFleetWorkspace({request,load,selectTarget,hostSettings,t,copyText,root:section,controlBase,host:isHost});
+      window.UPShell?.setNodes(fleet.nodes);
       workspace.render(fleet);
+      if (initial) {
+        if (isHost) window.UPShell?.registerHost(workspace,section);
+        else window.UPShell?.registerFleet(workspace);
+      }
       return;
     }
     section.replaceChildren();element('h2',t('title'),section);
     const toolbar=element('div',undefined,section,{className:'fleet-toolbar'});action('refresh',toolbar,load);
-    const panel=element('div',undefined,section,{className:'fleet-block'});
-    const enrollment=element('div',undefined,panel,{className:'fleet-join'});
+    const connect=action('join',toolbar,()=>{
+      const drawer=section.querySelector('#node-join-drawer');
+      drawer.showModal();
+    });
+    connect.id='fleet-connect';
+    const drawer=element('dialog',undefined,section,{id:'node-join-drawer',className:'fleet-dialog drawer-native'});
+    drawer.setAttribute('aria-label',t('join'));
+    const head=element('header',undefined,drawer,{className:'fleet-dialog-head'});
+    element('strong',t('join'),head);
+    element('button',upT('common.close'),head,{className:'outline-btn',onclick:()=>drawer.close()});
+    const joinPanel=element('div',undefined,drawer,{className:'fleet-block'});
+    const enrollment=element('div',undefined,joinPanel,{className:'fleet-join'});
     for(const [name,type] of [['controlURL','url'],['key','text'],['enrollmentToken','password']]){
       const row=element('div',undefined,enrollment,{className:'setting-row'});
       const id='fleet-join-'+name;
@@ -141,7 +155,8 @@
     const token=enrollment.querySelector('#fleet-join-enrollmentToken');
     url.placeholder='https://control.example';
     const actions=element('div',undefined,enrollment,{className:'fleet-toolbar'});
-    action('join',actions,async()=>output(await request('/join',{url:url.value,key:key.value,token:token.value}))).className='primary-btn';
+    action('join',actions,async()=>{await request('/join',{url:url.value,key:key.value,token:token.value});await load();}).className='primary-btn';
+    const panel=element('div',undefined,section,{className:'fleet-block'});
       if(fleet.managed){element('pre',JSON.stringify(fleet.status,null,2),panel,{className:'fleet-result'});action('emergency',panel,async()=>{if(await upConfirm(t('confirm'),{danger:true}))output(await request('/break-glass',{}));});}
       else{
         const local=element('details',undefined,panel);element('summary',t('sidecars'),local);const localJSON=element('textarea',undefined,local,{value:'[]',ariaLabel:t('sidecars')});action('refresh',local,async()=>{localJSON.value=JSON.stringify(await request('/sidecars'),null,2);});action('save',local,async()=>output(await request('/sidecars',JSON.parse(localJSON.value))));
@@ -151,23 +166,12 @@
   }
   let polling=false;
   setInterval(async()=>{
-    if(polling||role!=='control'||document.hidden||!section.classList.contains('active'))return;
+    if(polling||role!=='control'||document.hidden||!(isHost?section.closest('.view.active'):section.classList.contains('active')))return;
     polling=true;
-    try{fleet=await request('');workspace?.update(fleet);}
+    try{fleet=await request('');window.UPShell?.setNodes(fleet.nodes);workspace?.update(fleet);}
     catch(error){output(error.message,true);}
     finally{polling=false;}
   },15000);
-  function renderPortalTitle(){
-    if(role!=='control')return;
-    document.querySelector('#crumb').textContent=t('title');
-    document.title=t('title')+' | UnifiedProxy';
-  }
-  window.addEventListener('up-langchange',()=>{renderPortalTitle();if(fleet)render();});
-  window.UPFleet={locales,words,get selectedNode(){return selected;}};
-  if(role==='control'){
-    renderPortalTitle();
-    button.click();
-  } else {
-    load().catch(()=>{});
-  }
+  window.addEventListener('up-langchange',()=>{if(fleet)render();});
+  load().catch(()=>{});
 }());

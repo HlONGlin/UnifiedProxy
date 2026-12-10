@@ -1,41 +1,23 @@
 package app
 
-import (
-	"regexp"
-	"strings"
-)
+import "strings"
 
-// The persisted field remains compatible with old backups and API clients.
-// All three former skins migrate to T0. Appearance now has one component
-// system and five color palettes; light/dark is a browser preference.
-var uiThemes = map[string]bool{"t0": true, "t1": true, "t2": true, "t3": true, "t4": true, "shadcn": true, "md3": true, "liquid": true}
+// Keep the former palette values readable in backups and API requests.
+var uiThemes = map[string]string{
+	"light": "light", "dark": "dark",
+	"t0": "light", "t1": "light", "t2": "dark", "t3": "light", "t4": "light",
+	"shadcn": "light", "md3": "light", "liquid": "light",
+}
 
 func normalizeUITheme(theme string) string {
-	theme = strings.TrimSpace(theme)
-	if theme == "shadcn" || theme == "md3" || theme == "liquid" {
-		return "t0"
-	}
-	if uiThemes[theme] {
-		return theme
+	if normalized := uiThemes[strings.TrimSpace(theme)]; normalized != "" {
+		return normalized
 	}
 	return defaultUITheme
 }
 
-// themeOnlyAsset matches a <link> or <script> that belongs to one theme, marked
-// data-ui-only="liquid" (or shadcn, md3).
-var themeOnlyAsset = regexp.MustCompile(`(?s)<(?:link|script)\b[^>]*\bdata-ui-only="([a-z0-9]+)"[^>]*>(?:\s*</script>)?`)
-
-// themedPage sets the theme of an embedded page and drops the styles and
-// scripts of the other themes.
 func themedPage(page, theme string) string {
-	theme = normalizeUITheme(theme)
-	page = strings.Replace(page, `data-color-theme="t0"`, `data-color-theme="`+theme+`"`, 1)
-	return themeOnlyAsset.ReplaceAllStringFunc(page, func(tag string) string {
-		if themeOnlyAsset.FindStringSubmatch(tag)[1] == theme {
-			return tag
-		}
-		return ""
-	})
+	return strings.Replace(page, `data-theme="light"`, `data-theme="`+normalizeUITheme(theme)+`"`, 1)
 }
 
 func (a *App) uiTheme() string {

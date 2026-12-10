@@ -59,7 +59,7 @@ const (
 	defaultTrafficDiff   = 1
 	defaultTimeLocation  = "Local"
 	defaultLanguage      = "zh-CN"
-	defaultUITheme       = "t0"
+	defaultUITheme       = "light"
 	minSessionMaxAge     = 60
 	maxPageSize          = 500
 )
@@ -97,7 +97,7 @@ type Settings struct {
 	ExternalTrafficInformURI    string `json:"externalTrafficInformURI"`
 	TimeLocation                string `json:"timeLocation"`
 	Language                    string `json:"language"`
-	// UITheme selects t0–t4; legacy appearance values remain accepted on input.
+	// UITheme selects light or dark. Older palette values are migrated on input.
 	UITheme string `json:"uiTheme"`
 	// VPNGate 的 ASN 归属查询用。留空时用 IPinfo 免费接口，额度耗尽后退回 ip-api；
 	// 填写后只发给 IPinfo，绝不转发给备用服务。
@@ -1113,8 +1113,10 @@ func (a *App) panelRoutes(serveSubscriptions bool) http.Handler {
 	mux.HandleFunc("/api/mihomo/vpngate", a.auth(a.handleVPNGate))
 	mux.HandleFunc("/api/mihomo/vpngate/", a.auth(a.handleVPNGate))
 	mux.HandleFunc("/api/raw-config", a.auth(a.handleRawConfig))
+	mux.HandleFunc("/api/config-draft", a.auth(a.handleConfigDraft))
 	mux.HandleFunc("/api/inbounds", a.auth(a.handleInbounds))
 	mux.HandleFunc("/api/inbounds/import", a.auth(a.handleInboundImport))
+	mux.HandleFunc("/api/tools/inbound-yaml", a.auth(a.handleInboundImport))
 	mux.HandleFunc("/api/server/cpuHistory/", a.auth(a.handleCPUHistory))
 	mux.HandleFunc("/api/inbound-sync", a.auth(a.handleInboundSync))
 	mux.HandleFunc("/api/clients", a.auth(a.handleClients))
@@ -1451,6 +1453,7 @@ func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 	running := a.manager.runningLocked()
 	started := a.manager.started
 	traffic := a.manager.coreTrafficRate
+	draftRevision := configDraftRevision(state)
 	logs := append([]string(nil), a.manager.logs...)
 	a.manager.mu.Unlock()
 	var coreConnections chan any
@@ -1471,7 +1474,8 @@ func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 	data := map[string]any{
 		"version": appVersion, "state": state, "running": running, "startedAt": started,
 		"logs": translateLogs(logs, a.lang()), "platform": runtime.GOOS, "coreVersion": a.manager.coreVersion(), "system": stats,
-		"panelTLS": map[string]bool{"configured": panelTLSConfigured, "valid": panelTLSValid, "chainIncomplete": panelTLSValid && currentPanelChainStatus().Incomplete},
+		"panelTLS":      map[string]bool{"configured": panelTLSConfigured, "valid": panelTLSValid, "chainIncomplete": panelTLSValid && currentPanelChainStatus().Incomplete},
+		"draftRevision": draftRevision,
 	}
 	if running {
 		data["traffic"] = traffic
@@ -2056,7 +2060,7 @@ func (m *CoreManager) updateSettings(input Settings) error {
 	if input.UITheme == "" {
 		input.UITheme = defaultUITheme
 	}
-	if !uiThemes[input.UITheme] {
+	if uiThemes[input.UITheme] == "" {
 		return fmt.Errorf("面板外观主题无效")
 	}
 	input.UITheme = normalizeUITheme(input.UITheme)
@@ -2371,19 +2375,76 @@ func mergeClientCounters(existing, incoming []Client) []Client {
 }
 
 func (m *CoreManager) saveInbound(input Inbound) error {
-	if input.Name == "" {
-		return fmt.Errorf("入口名称不能为空")
-	}
-	if input.Type == "" {
-		return fmt.Errorf("入口类型不能为空")
-	}
-	listen, err := parseInboundListen(input.Listen)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	inbound, err := m.stageInboundLocked(&m.state, input)
 	if err != nil {
 		return err
 	}
+	if err := m.ensureSubscriptionTokensLocked(inbound.Clients); err != nil {
+		return err
+	}
+	m.pruneSubscriptionTokensLocked(m.state.Inbounds)
+	return m.saveLocked()
+}
+
+func (m *CoreManager) stageInboundLocked(state *State, input Inbound) (Inbound, error) {
+	inbound, err := normalizeInboundForSave(input)
+	if err != nil {
+		return Inbound{}, err
+	}
+	for _, existing := range state.Inbounds {
+		if existing.ID == inbound.ID {
+			continue
+		}
+		if existing.Name == inbound.Name {
+			return Inbound{}, fmt.Errorf("入口名称 %q 已被占用，Mihomo 会因 listener 重名拒绝整份配置", inbound.Name)
+		}
+		if existing.Port == inbound.Port && listenAddressesOverlap(existing.Listen, inbound.Listen) {
+			return Inbound{}, fmt.Errorf("端口 %d 已被入口 %q 使用", inbound.Port, existing.Name)
+		}
+	}
+	if conflict := reservedPanelPortConflict(state.Settings, inbound.Listen, inbound.Port); conflict != "" {
+		return Inbound{}, fmt.Errorf("端口 %d 已被%s占用", inbound.Port, conflict)
+	}
+	if !m.remote {
+		if err := m.checkInboundBindLocked(inbound); err != nil {
+			return Inbound{}, err
+		}
+	}
+	for i, stored := range state.Inbounds {
+		if stored.ID == inbound.ID {
+			inbound.CreatedAt = valueOr(stored.CreatedAt, inbound.CreatedAt)
+			inbound.SyncOrigin = stored.SyncOrigin
+			inbound.Traffic = stored.Traffic
+			carryInboundSchedule(stored, &inbound, time.Now())
+			if inbound.Clients == nil {
+				inbound.Clients = stored.Clients
+			} else {
+				inbound.Clients = mergeClientCounters(stored.Clients, inbound.Clients)
+			}
+			state.Inbounds[i] = inbound
+			return inbound, nil
+		}
+	}
+	state.Inbounds = append(state.Inbounds, inbound)
+	return inbound, nil
+}
+
+func normalizeInboundForSave(input Inbound) (Inbound, error) {
+	if input.Name == "" {
+		return Inbound{}, fmt.Errorf("入口名称不能为空")
+	}
+	if input.Type == "" {
+		return Inbound{}, fmt.Errorf("入口类型不能为空")
+	}
+	listen, err := parseInboundListen(input.Listen)
+	if err != nil {
+		return Inbound{}, err
+	}
 	input.Listen = listen
 	if input.Port < 1 || input.Port > 65535 {
-		return fmt.Errorf("端口必须在 1-65535 之间")
+		return Inbound{}, fmt.Errorf("端口必须在 1-65535 之间")
 	}
 	if input.TrafficReset == "" {
 		input.TrafficReset = "never"
@@ -2391,24 +2452,24 @@ func (m *CoreManager) saveInbound(input Inbound) error {
 	normalizeSingleSecretInbound(&input)
 	normalizeMuxBrutal(&input)
 	if err := normalizeInboundSecrets(&input); err != nil {
-		return err
+		return Inbound{}, err
 	}
 	if input.Native != nil {
 		merged, err := mergeInboundForm(input)
 		if err != nil {
-			return err
+			return Inbound{}, err
 		}
 		input.Native = merged
 	}
 	if !isSupportedInboundType(input.Type) {
-		return fmt.Errorf("不支持的类型 %q", input.Type)
+		return Inbound{}, fmt.Errorf("不支持的类型 %q", input.Type)
 	}
 	if err := validateInbound(input); err != nil {
-		return err
+		return Inbound{}, err
 	}
 	if input.ID == "" {
 		if err := randomToken(&input.ID); err != nil {
-			return err
+			return Inbound{}, err
 		}
 		input.ID = input.ID[:12]
 	}
@@ -2419,7 +2480,7 @@ func (m *CoreManager) saveInbound(input Inbound) error {
 		client := &input.Clients[index]
 		if client.ID == "" {
 			if err := randomToken(&client.ID); err != nil {
-				return err
+				return Inbound{}, err
 			}
 			client.ID = client.ID[:12]
 		}
@@ -2430,54 +2491,7 @@ func (m *CoreManager) saveInbound(input Inbound) error {
 			client.CreatedAt = time.Now().Format(time.RFC3339)
 		}
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, existing := range m.state.Inbounds {
-		if existing.ID == input.ID {
-			continue
-		}
-		// parseListeners keys listeners by name, so a duplicate is not a partial
-		// failure: Mihomo rejects the whole config with "listener %s is the
-		// duplicate name" and nothing binds at all.
-		if existing.Name == input.Name {
-			return fmt.Errorf("入口名称 %q 已被占用，Mihomo 会因 listener 重名拒绝整份配置", input.Name)
-		}
-		if existing.Port == input.Port && listenAddressesOverlap(existing.Listen, input.Listen) {
-			return fmt.Errorf("端口 %d 已被入口 %q 使用", input.Port, existing.Name)
-		}
-	}
-	if conflict := reservedPanelPortConflict(m.state.Settings, input.Listen, input.Port); conflict != "" {
-		return fmt.Errorf("端口 %d 已被%s占用", input.Port, conflict)
-	}
-	if !m.remote {
-		if err := m.checkInboundBindLocked(input); err != nil {
-			return err
-		}
-	}
-	updated := false
-	for i := range m.state.Inbounds {
-		if m.state.Inbounds[i].ID == input.ID {
-			input.SyncOrigin = m.state.Inbounds[i].SyncOrigin
-			input.Traffic = m.state.Inbounds[i].Traffic
-			carryInboundSchedule(m.state.Inbounds[i], &input, time.Now())
-			if input.Clients == nil {
-				input.Clients = m.state.Inbounds[i].Clients
-			} else {
-				input.Clients = mergeClientCounters(m.state.Inbounds[i].Clients, input.Clients)
-			}
-			m.state.Inbounds[i] = input
-			updated = true
-			break
-		}
-	}
-	if !updated {
-		m.state.Inbounds = append(m.state.Inbounds, input)
-	}
-	if err := m.ensureSubscriptionTokensLocked(input.Clients); err != nil {
-		return err
-	}
-	m.pruneSubscriptionTokensLocked(m.state.Inbounds)
-	return m.saveLocked()
+	return input, nil
 }
 
 func validateInbound(inbound Inbound) error {

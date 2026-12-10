@@ -209,9 +209,22 @@ func (m *CoreManager) updateMihomoSettings(input mihomoSettingsPayload) error {
 func (m *CoreManager) applyMihomoSettings(input mihomoSettingsPayload, outbounds []MihomoOutbound, rules []MihomoRoutingRule) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	basics := effectiveMihomoBasics(m.state)
-	if input.Basics != nil {
-		basics = *input.Basics
+	previous := m.state
+	if err := stageMihomoSettings(&m.state, input.Basics, outbounds, rules); err != nil {
+		return err
+	}
+	if err := m.saveLocked(); err != nil {
+		m.state = previous
+		return err
+	}
+	m.applyMihomoLogSettingsLocked()
+	return nil
+}
+
+func stageMihomoSettings(state *State, input *MihomoBasics, outbounds []MihomoOutbound, rules []MihomoRoutingRule) error {
+	basics := effectiveMihomoBasics(*state)
+	if input != nil {
+		basics = *input
 	}
 	var err error
 	basics, err = normalizeMihomoBasics(basics)
@@ -221,14 +234,13 @@ func (m *CoreManager) applyMihomoSettings(input mihomoSettingsPayload, outbounds
 	if _, _, _, err = compileMihomoBasics(basics, outbounds, rules); err != nil {
 		return err
 	}
-	previous := m.state
-	m.state.Outbounds, m.state.RoutingRules, m.state.MihomoBasics = outbounds, rules, &basics
-	m.state.Settings.Mode, m.state.Settings.LogLevel = basics.Mode, basics.LogLevel
-	err = m.saveLocked()
-	if err != nil {
-		m.state = previous
-		return err
-	}
+	state.Outbounds, state.RoutingRules, state.MihomoBasics = outbounds, rules, &basics
+	state.Settings.Mode, state.Settings.LogLevel = basics.Mode, basics.LogLevel
+	return nil
+}
+
+func (m *CoreManager) applyMihomoLogSettingsLocked() {
+	basics := effectiveMihomoBasics(m.state)
 	if basics.MaskLogAddress {
 		for i, line := range m.logs {
 			m.logs[i] = maskLogAddresses(line)
@@ -237,7 +249,6 @@ func (m *CoreManager) applyMihomoSettings(input mihomoSettingsPayload, outbounds
 	if len(m.logs) > basics.LogBufferSize {
 		m.logs = m.logs[len(m.logs)-basics.LogBufferSize:]
 	}
-	return nil
 }
 
 func normalizeMihomoOutbounds(input []MihomoOutbound) ([]MihomoOutbound, error) {

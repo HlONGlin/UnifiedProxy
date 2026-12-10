@@ -188,6 +188,10 @@ func (n *nodeRuntime) restore(tx applyTransaction) error {
 }
 
 func (n *nodeRuntime) Apply(ctx context.Context, desired fleet.DesiredState) error {
+	return n.applyDesired(ctx, desired, false)
+}
+
+func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredState, validateOnly bool) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.cleared {
@@ -204,7 +208,7 @@ func (n *nodeRuntime) Apply(ctx context.Context, desired fleet.DesiredState) err
 	if err != nil {
 		return err
 	}
-	if n.applied != nil && n.applied.NodeID == desired.NodeID {
+	if !validateOnly && n.applied != nil && n.applied.NodeID == desired.NodeID {
 		if desired.Revision < n.applied.Revision {
 			return errors.New("stale desired-state revision")
 		}
@@ -234,7 +238,15 @@ func (n *nodeRuntime) Apply(ctx context.Context, desired fleet.DesiredState) err
 		return errors.New("desired YAML differs from the native UnifiedProxy model")
 	}
 	bundle := filepath.Join(m.dataDir, "fleet-configs", fmt.Sprintf("%d-%s", desired.Revision, desired.Digest[:16]))
-	if err = os.MkdirAll(bundle, 0700); err != nil {
+	if validateOnly {
+		bundle, err = os.MkdirTemp(m.dataDir, ".validate-state-")
+		if err == nil {
+			defer os.RemoveAll(bundle)
+		}
+	} else {
+		err = os.MkdirAll(bundle, 0700)
+	}
+	if err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -347,6 +359,9 @@ func (n *nodeRuntime) Apply(ctx context.Context, desired fleet.DesiredState) err
 	}
 	if err = n.sidecars.Validate(ctx, desired.Sidecars); err != nil {
 		return err
+	}
+	if validateOnly {
+		return nil
 	}
 	previous, err := m.actualConfig()
 	if err != nil {
@@ -491,6 +506,10 @@ func (n *nodeRuntime) coreHTTP(ctx context.Context, method, path string, body []
 	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 		return errors.New("fleet runtime requires a loopback core API")
 	}
+	return mihomoHTTP(ctx, settings, method, path, body)
+}
+
+func mihomoHTTP(ctx context.Context, settings Settings, method, path string, body []byte) error {
 	request, err := http.NewRequestWithContext(ctx, method, "http://"+settings.APIAddress+path, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -532,6 +551,15 @@ func (n *nodeRuntime) Execute(ctx context.Context, t fleet.Task) (json.RawMessag
 		}
 	}
 	switch t.Kind {
+	case "validate-state":
+		var desired fleet.DesiredState
+		if err := json.Unmarshal(t.Payload, &desired); err != nil {
+			return nil, err
+		}
+		if desired.NodeID != t.NodeID {
+			return nil, errors.New("configuration belongs to a different node")
+		}
+		return nil, n.applyDesired(ctx, desired, true)
 	case "core-control":
 		var p struct {
 			Action string `json:"action"`

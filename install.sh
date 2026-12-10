@@ -689,7 +689,7 @@ current_path="$(printf '%s\n' "$settings" | sed -n 's/^path: //p')"
 current_user="$(printf '%s\n' "$settings" | sed -n 's/^username: //p')"
 current_domain="$(printf '%s\n' "$settings" | sed -n 's/^domain: //p')"
 current_tls="$(printf '%s\n' "$settings" | sed -n 's/^tls: //p')"
-server_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"; server_ip="${server_ip:-SERVER_IP}"
+server_ip="$({ hostname -I 2>/dev/null || true; } | awk '{print $1}')"; server_ip="${server_ip:-SERVER_IP}"
 access_scheme=http; access_host="$server_ip"
 if [[ "$current_tls" == enabled ]]; then
     access_scheme=https

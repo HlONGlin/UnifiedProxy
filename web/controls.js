@@ -41,7 +41,7 @@
     var dur = typeof duration === 'number' ? duration : (isError ? 4000 : 2600);
     toastTimer = setTimeout(function(){
       if(currentToast){
-        currentToast.style.transition = 'opacity var(--duration-fast) var(--easing-in)';
+        currentToast.style.transition = 'opacity var(--duration-fast) var(--easing-out)';
         currentToast.style.opacity = '0';
         currentToast.style.transform = 'translateX(-50%)';
         setTimeout(function(){
@@ -322,7 +322,7 @@
       }
 
       if(!list.length){
-        menu.innerHTML = '<li class="up-empty" style="color:var(--muted-2);cursor:default;font-style:italic">None</li>';
+        menu.innerHTML = '<li class="up-empty" style="color:var(--text-muted);cursor:default;font-style:italic">None</li>';
         return;
       }
 

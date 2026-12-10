@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,9 @@ func TestResolveNodeCertificateReferenceLoadsOnlyLocalFiles(t *testing.T) {
 }
 
 func TestNodeCertificateIssueAndRenewStayOnChild(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ACME fixture requires a Linux shell executable and POSIX file permissions")
+	}
 	certificate := testFleetCertificate(t)
 	dataDir := t.TempDir()
 	fixtureCert := filepath.Join(dataDir, "fixture.crt")

@@ -1,8 +1,7 @@
 /* UnifiedProxy fleet workspace. Node policies continue to use the native editors. */
 'use strict';
-window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, t, copyText}) {
-  const root = document.querySelector('#view-fleet');
-  const ui = {tab:'nodes', query:'', filter:'all', selected:new Set(), enrollment:new Map(), modelID:''};
+window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, t, copyText, root = document.querySelector('#view-fleet'), controlBase = panelBase(), host = false}) {
+  const ui = {tab:host?'backup':'nodes', query:'', filter:'all', selected:new Set(), enrollment:new Map(), modelID:''};
   let fleet, dialog, notice = null;
   const tr = (zh,en) => (window.upGetLang?.() || 'zh-CN').startsWith('zh') ? zh : en;
   function el(tag,text,parent,props={}) {
@@ -40,7 +39,7 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
   function closeDialog() {if(dialog?.open)dialog.close();}
   function modal(title,hint) {
     closeDialog();dialog?.remove();const previous=document.activeElement;
-    dialog=el('dialog',undefined,document.body,{className:'fleet-dialog','aria-labelledby':'fleet-dialog-title'});
+    dialog=el('dialog',undefined,document.body,{className:'fleet-dialog drawer-native','aria-labelledby':'fleet-dialog-title'});
     const head=el('header',undefined,dialog,{className:'fleet-dialog-head'});el('h2',title,head,{id:'fleet-dialog-title'});button(tr('关闭','Close'),head,closeDialog);
     const body=el('div',undefined,dialog,{className:'fleet-dialog-body'});if(hint)el('p',hint,body,{className:'fleet-hint'});
     el('p','',dialog,{className:'fleet-dialog-feedback',hidden:true,role:'status','aria-live':'polite'});
@@ -53,7 +52,20 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     name.setCustomValidity(name.value.trim()?'':tr('请填写有效名称，不能只有空格。','Enter a name containing more than spaces.'));name.oninput=()=>name.setCustomValidity('');
     return form.reportValidity();
   }
-  function go(tab) {ui.tab=tab;render(fleet);}
+  const tabGroups = {
+    fleet: [],
+    tasks: [['tasks','hub.launchTask'], ['history','hub.taskHistory']],
+    certificates: [],
+    subscriptions: [['templates','crumb.subTemplates'], ['plans','hub.aggregatePolicies']],
+    host: [['backup','hub.backups'], ['migration','hub.migration']],
+  };
+  const modules = {nodes:'fleet',advanced:'fleet',tasks:'tasks',history:'tasks',certificates:'certificates',templates:'subscriptions',plans:'subscriptions',subscriptions:'subscriptions',backup:'host',migration:'host'};
+  function go(tab) {
+    if (!fleet || !modules[tab]) return;
+    ui.tab = tab;
+    render(fleet);
+    document.querySelector('.canvas-body').scrollTop = 0;
+  }
   function state(node) {
     if(node.revoked)return 'revoked';if(node.online)return 'online';
     return !node.lastSeen||node.lastSeen.startsWith('0001-')?'pending':'offline';
@@ -131,31 +143,71 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     form.onsubmit=async e=>{e.preventDefault();if(!validateServer(form,name,address))return;save.disabled=true;try{await request('/nodes/'+node.id,{name:name.value.trim(),address:address.value.trim()},'PUT');closeDialog();await load();output(tr('服务器信息已保存','Server details saved'));}catch(e){output(e.message,true);}finally{save.disabled=false;}};
   }
   function render(data) {
+    const templates = root.querySelector('#subtpl-root');
+    if (templates) document.querySelector('#control-template-store').append(templates);
     fleet=data;root.classList.add('fleet-workspace');root.replaceChildren();
     for(const id of ui.selected)if(!fleet.nodes.some(n=>n.id===id))ui.selected.delete(id);
-    const heading=el('div',undefined,root,{className:'fleet-heading'}),text=el('div',undefined,heading);
-    el('span','UNIFIEDPROXY / FLEET',text,{className:'eyebrow'});el('h2',t('title'),text);
-    el('p',tr('一个主机面板，管理所有子服务器的代理配置。','One host panel for every child server and its proxy settings.'),text,{className:'fleet-hint'});
-    const actions=el('div',undefined,heading,{className:'fleet-toolbar'});button(t('refresh'),actions,load);button(tr('＋ 添加子服务器','＋ Add child server'),actions,addServer,true);
     const feedback=el('div',undefined,root,{id:'fleet-feedback',className:'fleet-feedback',hidden:true,role:'status'});feedback.setAttribute('aria-live','polite');if(notice)output(notice.data,notice.error);
-    const tabs=el('nav',undefined,root,{className:'fleet-tabs','aria-label':tr('舰队工作区','Fleet workspace')});
-    for(const [key,label] of [['certificates',tr('证书管理','Certificates')],['nodes',tr('子服务器','Servers')],['plans',tr('订阅设计','Subscription plans')],['tasks',tr('任务记录','Task history')],['subscriptions',t('subscriptions')],['backup',tr('备份与迁移','Backup & migration')],['maintenance',tr('主机维护','Host maintenance')],['advanced',tr('高级配置','Advanced')]]) {
-      const b=button(label,tabs,()=>go(key));b.dataset.fleetTab=key;if(key===ui.tab)b.setAttribute('aria-current','page');
-    }
     const content=el('div',undefined,root,{id:'fleet-content'});
-    ({nodes:renderNodes,certificates:renderCertificates,plans:renderPlans,tasks:renderTasks,subscriptions:renderSubscriptions,backup:renderBackup,maintenance:renderMaintenance,advanced:renderAdvanced})[ui.tab](content);
+    if (!host) window.UPShell?.fleetView(modules[ui.tab]);
+    const renderers = {
+      nodes:renderNodes, certificates:renderCertificates, tasks:renderTasks, advanced:renderAdvanced,
+      history:container=>renderTasks(container,true),
+      plans:renderPlans, subscriptions:renderSubscriptions, maintenance:renderMaintenance,
+      migration:container=>renderBackup(container,true), backup:renderBackup,
+      templates:container=>{container.append(document.querySelector('#subtpl-root'));window.UPSubTemplates?.load();},
+      host:container=>renderHostLink(container,'hub.panelAuth','settings'),
+    };
+    renderers[ui.tab](content);
+  }
+  function renderHostLink(content,key,hash) {
+    const box=block(content,upT(key));
+    el('a',upT('shell.openHost'),box,{className:'outline-btn',href:controlBase+'host/#'+hash});
+  }
+  function addSubscriptionFrame(body, url) {
+    return el('iframe',undefined,body,{
+      className:'subscription-preview-frame',title:upT('hub.preview'),referrerPolicy:'no-referrer',allow:'clipboard-write',src:url,
+    });
+  }
+  async function previewSubscription(username) {
+    const body = modal(upT('hub.preview'));
+    const status = el('p',upT('shell.loading'),body,{className:'fleet-hint',role:'status'});
+    try {
+      const [tokens, settings] = await Promise.all([request('/subscriptions'), hostSettings()]);
+      const entries = Object.entries(tokens || {}).sort(([a],[b]) => a.localeCompare(b));
+      if (!entries.length) {status.textContent = upT('msg.noAvailableSubs');return;}
+      status.remove();
+      const select = pick(body,upT('hub.subUsers'),entries.map(([name,token])=>[token,name]),tokens[username] || entries[0][1]);
+      const url = () => subscriptionOrigin(settings) + subscriptionPublicPath(settings, select.value);
+      const frame = addSubscriptionFrame(body, url());
+      select.onchange = () => {frame.src = url();};
+    } catch(error) {status.textContent=error.message;}
   }
   function renderNodes(content) {
     const stats=el('div',undefined,content,{className:'fleet-stats'});
     for(const [key,label] of [['all',tr('子服务器总数','Total servers')],['online',tr('在线','Online')],['pending',tr('待接入','Awaiting connection')],['offline',tr('离线','Offline')]]) {
-      const b=button('',stats,()=>{ui.filter=key;root.querySelector('#fleet-filter').value=key;renderCards();});b.className='fleet-stat';b.setAttribute('aria-pressed',String(ui.filter===key));el('span',label,b);el('strong',String(key==='all'?fleet.nodes.length:fleet.nodes.filter(n=>state(n)===key).length),b,{id:'fleet-count-'+key});
+      const stat = el('div', undefined, stats, {className:'fleet-stat'});
+      el('span', label, stat);
+      el('strong', String(key==='all'?fleet.nodes.length:fleet.nodes.filter(n=>state(n)===key).length), stat, {id:'fleet-count-'+key});
+    }
+    const filters = el('div', undefined, content, {className:'hub-tabs fleet-filters', role:'group', 'aria-label':tr('连接状态','Connection status')});
+    for (const [key, label] of [['all',upT('inbounds.statusAll')],['online',t('online')],['offline',t('offline')],['pending',tr('待接入','Awaiting connection')],['revoked',tr('已吊销','Revoked')]]) {
+      const filter = el('button', label, filters, {type:'button', 'aria-pressed':String(key===ui.filter)});
+      filter.classList.toggle('active', key===ui.filter);
+      filter.onclick = () => {
+        ui.filter = key;
+        for (const item of filters.children) {
+          item.classList.toggle('active', item===filter);
+          item.setAttribute('aria-pressed', String(item===filter));
+        }
+        renderCards();
+      };
     }
     if(!fleet.nodes.length){const box=block(content,tr('接入你的第一台子服务器','Connect your first child server'),tr('按下面三步完成接入，然后就能在这个网页生成节点、设置出口和路由。','Follow these three steps to create proxy nodes and configure outbounds and routing here.'));steps(box);button(tr('添加第一台子服务器','Add your first child server'),box,addServer,true);}
     else{const help=details(content,tr('如何接入和管理子服务器？','How do I connect and manage servers?'));steps(help);}
-    el('p',tr('节点每 15 秒独立发送心跳；90 秒未收到上报显示离线。更新等长任务不会暂停心跳。','Nodes send an independent heartbeat every 15 seconds; no report for 90 seconds means offline. Long maintenance tasks do not pause heartbeats.'),content,{className:'fleet-hint'});
+
     const tools=el('div',undefined,content,{className:'fleet-list-tools'});
     const search=field(tools,tr('搜索服务器','Search servers'),ui.query,'search');search.placeholder=tr('名称、地址或节点 ID','Name, address or node ID');search.id='fleet-search';search.oninput=()=>{ui.query=search.value;renderCards();};
-    const filter=pick(tools,tr('连接状态','Connection status'),[['all',tr('全部状态','All states')],['online',t('online')],['pending',tr('待接入','Awaiting connection')],['offline',t('offline')],['revoked',tr('已吊销','Revoked')]],ui.filter);filter.id='fleet-filter';filter.onchange=()=>{ui.filter=filter.value;renderCards();};
     const choose=el('label',undefined,tools,{className:'fleet-check'}),all=el('input',undefined,choose,{type:'checkbox',id:'fleet-select-all'});el('span',tr('选择当前列表','Select visible servers'),choose);all.onchange=()=>{for(const n of filtered()){if(all.checked)ui.selected.add(n.id);else ui.selected.delete(n.id);}renderCards();};
     const batch=el('div',undefined,content,{className:'fleet-selection',id:'fleet-selection',hidden:true});el('span','',batch,{id:'fleet-selection-count'});const batchTasks=button(t('batch'),batch,()=>go('tasks'),true);batchTasks.dataset.fleetBatchTasks='';const deleteSelected=button(tr('删除已吊销项','Delete revoked'),batch,deleteSelectedRevoked);deleteSelected.classList.add('fleet-danger');deleteSelected.dataset.fleetDeleteSelected='';button(tr('清除选择','Clear selection'),batch,()=>{ui.selected.clear();renderCards();});
     el('div',undefined,content,{className:'fleet-cards',id:'fleet-cards'});renderCards();
@@ -210,7 +262,11 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     const revoke=button(tr('吊销接入权限','Revoke access'),more,async()=>{if(await upConfirm(tr(`吊销“${node.name}”的接入权限？它将停止接收主机配置。子服务器下次连上主机会停止并删除已下载的 Mihomo、Sidecar 和 VPNGate，并清空该节点的配置、证书、流量和接入数据。安装目录以外的程序不会删除。应急接管中的节点不会自动清空。`,`Revoke access for “${node.name}”? It will stop receiving host configuration. The next time the child server connects, it stops and deletes the downloaded Mihomo, Sidecar, and VPNGate programs, then clears that node's configuration, certificates, traffic, and enrollment data. Programs outside the install directory are kept. A node in emergency takeover is not cleared automatically.`),{danger:true})){await request('/nodes/'+node.id+'/revoke',{});ui.selected.delete(node.id);await load();output(tr('接入权限已吊销。子服务器会停止并删除已下载的代理程序，并清空本地数据。','Access revoked. The child server will stop and delete its downloaded proxy programs, then clear its local data.'));}});revoke.classList.add('fleet-danger');revoke.disabled=!!node.revoked;
     if(node.revoked){const remove=button(tr('删除服务器卡片','Delete server card'),more,()=>deleteFleetNodes([node.id]));remove.classList.add('fleet-danger');}
   }
-  function renderTasks(content) {
+  function renderTasks(content, historyOnly = false) {
+    if (historyOnly) {
+      const records=block(content,tr('执行记录与审计','Execution history & audit'));
+      el('div',undefined,records,{id:'fleet-tasks'});updateTasks();return;
+    }
     const box=block(content,t('batch'),tr('先在“子服务器”选择目标，再选择操作。普通巡检不需要填写 JSON。','Select servers in the Servers tab, then choose an action. Routine checks need no JSON.'));
     const selected=(fleet.nodes||[]).filter(n=>ui.selected.has(n.id)&&!n.revoked);
     el('p',selected.length?tr(`目标：${selected.map(n=>n.name).join('、')}`,`Targets: ${selected.map(n=>n.name).join(', ')}`):tr('还没有选择服务器。','No servers selected.'),box,{className:'fleet-callout'});
@@ -231,6 +287,8 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     };kind.onchange=configure;configure();
     const advanced=details(form,tr('高级：覆盖任务参数 JSON','Advanced: override task parameters with JSON')),override=field(advanced,tr('完整参数（留空使用上方表单）','Complete parameters (empty uses the form)'),'','textarea');override.spellcheck=false;
     const submit=el('button',t('execute'),form,{type:'submit',className:'primary-btn',disabled:!selected.length});
+    kind.dataset.fleetBatchAction='';
+    submit.dataset.fleetBatchSubmit='';
     form.onsubmit=async e=>{e.preventDefault();if(!form.reportValidity()||!selected.length)return;submit.disabled=true;
       try{let p={};for(const [key,input] of Object.entries(inputs)){if(key==='inbound')p[key]=JSON.parse(input.value);else if(key==='total')p[key]=Math.round(Number(input.value)*1024**3);else if(key==='expiryTime')p[key]=input.value?new Date(input.value).getTime():0;else if(input.value)p[key]=input.value.trim();}
         if(override.value.trim())p=JSON.parse(override.value);const coreActionName=kind.value.startsWith('core-')?kind.value.slice(5):'';const configAction=['defaults','quota','inbound'].includes(kind.value);const capability=coreActionName?'core-control':kind.value;
@@ -238,14 +296,46 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
         const required={ 'test-egress':['proxy'], 'kernel-switch':['version'], 'agent-upgrade':['url','sha256'], quota:['username'] }[kind.value]||[];
         if(required.some(key=>!String(p[key]??'').trim()))throw new Error(tr('请填写此操作需要的所有参数。','Complete the required parameters for this operation.'));
         if(kind.value==='agent-upgrade'&&(!/^https:\/\//i.test(p.url)||! /^[a-f\d]{64}$/i.test(p.sha256)))throw new Error(tr('更新包必须使用 HTTPS 地址，并提供 64 位 SHA256。','Use an HTTPS update URL and a 64-character SHA256.'));
-        if(!configAction){const unsupported=selected.filter(n=>!n.status?.capabilities?.includes(capability));if(unsupported.length)throw new Error(tr('以下节点暂不支持此操作，请先接入或升级：','These nodes need to connect or upgrade first: ')+unsupported.map(n=>n.name).join(', '));}
+        const nodes=selected.map(n=>n.id);
+        if(configAction){
+          await reviewBatch({...p,nodes,action:kind.value},selected,kind.options[kind.selectedIndex].textContent);
+          return;
+        }
+        const unsupported=selected.filter(n=>!n.status?.capabilities?.includes(capability));
+        if(unsupported.length)throw new Error(tr('以下节点暂不支持此操作，请先接入或升级：','These nodes need to connect or upgrade first: ')+unsupported.map(n=>n.name).join(', '));
         if(coreActionName)p={action:coreActionName};
         if(!['collect-status','test-egress'].includes(kind.value)&&!await upConfirm(tr(`将在 ${selected.length} 台服务器上执行“${kind.options[kind.selectedIndex]?.textContent||kind.value}”，是否继续？`,`Run “${kind.options[kind.selectedIndex]?.textContent||kind.value}” on ${selected.length} servers?`),{danger:true}))return;
-        await request('/batch',configAction?{...p,nodes:selected.map(n=>n.id),action:kind.value}:{nodes:selected.map(n=>n.id),action:'task',kind:capability,payload:p});
+        await request('/batch',{nodes,action:'task',kind:capability,payload:p});
         await load();output(tr('任务已提交。下方会自动更新执行状态。','Tasks submitted. Status updates automatically below.'));
       }catch(e){output(e.message,true);}finally{submit.disabled=false;}
     };
-    const records=block(content,tr('最近任务','Recent tasks'),tr('每 15 秒更新；展开单条任务可查看具体结果。','Updates every 15 seconds. Expand a task to inspect its result.'));el('div',undefined,records,{id:'fleet-tasks'});updateTasks();
+  }
+  async function reviewBatch(input, nodes, label) {
+    const payload={...input,preview:true,base:''};
+    const preview=await request('/batch',payload);
+    const body=modal(tr('审阅批量配置','Review configuration batch'));
+    const review=body.closest('dialog');
+    el('h3',label,body);
+    if(input.action==='inbound')el('p',`${input.inbound.name} · ${input.inbound.type} · ${input.inbound.port}`,body);
+    if(input.action==='quota'){
+      const expiry=input.expiryTime?formatTime(input.expiryTime):'∞';
+      el('p',`${input.username} · ${input.total?bytes(input.total):'∞'} · ${expiry}`,body);
+    }
+    const targets=el('ul',undefined,body,{className:'fleet-batch-targets'});
+    for(const target of preview.nodes){
+      const name=nodes.find(node=>node.id===target.nodeId)?.name||target.nodeId;
+      const status=target.online?t('online'):t('offline');
+      const count=input.action==='quota'?tr(` · ${target.affectedClients} 个客户端`,` · ${target.affectedClients} clients`):'';
+      el('li',`${name} · ${status}${count}`,targets);
+    }
+    el('p',tr('节点收到配置后会先校验，再热重载。可在最近任务查看每台节点的结果。','Each node validates the configuration before reloading. See Recent tasks for per-node results.'),body,{className:'fleet-hint'});
+    const publish=button(t('publish'),footer(body),async()=>{
+      const results=await request('/batch',{...payload,preview:false,base:preview.base});
+      review.close();
+      output(results,results.some(result=>result.error));
+      await load();
+    },true);
+    publish.dataset.fleetBatchPublish='';
   }
   function updateTasks() {
     const list=root.querySelector('#fleet-tasks');if(!list)return;const opened=new Set(Array.from(list.querySelectorAll('details[open]')).map(d=>d.dataset.taskId));list.replaceChildren();
@@ -287,6 +377,7 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     button(tr('刷新','Refresh'),actions,()=>renderPlanCards());
     el('div',undefined,box,{id:'fleet-plans',className:'fleet-cards'});
     renderPlanCards().catch(error=>output(error.message,true));
+    renderSubscriptions(content);
   }
   async function renderPlanCards(view) {
     const list=root.querySelector('#fleet-plans');if(!list)return;
@@ -314,6 +405,7 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
       const clash=field(urls,tr('Clash 订阅','Clash subscription'),plan.clashURL);clash.readOnly=true;
       const buttons=el('div',undefined,card,{className:'fleet-card-actions fleet-plan-actions'});
       button(tr('复制 Clash','Copy Clash'),buttons,async()=>{await copyText(plan.clashURL);output(tr('Clash 订阅已复制','Clash subscription copied'));});
+      button(upT('hub.preview'),buttons,()=>addSubscriptionFrame(modal(upT('hub.preview')),plan.pageURL));
       button(tr('编辑','Edit'),buttons,()=>editPlan(plan,view.nodes||[]));
       const reset=button(tr('重置流量','Reset traffic'),buttons,async()=>{if(!await upConfirm(tr(`重置“${plan.name}”的本期流量？`,`Reset the current usage of “${plan.name}”?`),{danger:true}))return;await request('/plans/'+encodeURIComponent(plan.id)+'/reset',{});await renderPlanCards();output(tr('本期流量已重置','Current usage reset'));});
       const remove=button(tr('删除','Delete'),buttons,async()=>{if(!await upConfirm(tr(`删除“${plan.name}”？订阅会立即失效，子服务器上的原节点会恢复。`,`Delete “${plan.name}”? The subscription stops immediately and the original nodes are restored.`),{danger:true}))return;await request('/plans/'+encodeURIComponent(plan.id),{},'DELETE');await renderPlanCards();output(tr('订阅方案已删除','Subscription plan deleted'));});
@@ -382,17 +474,29 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
   function renderSubscriptions(content) {
     const box=block(content,t('subscriptions'),tr('汇总所有子服务器的用户订阅。订阅地址包含访问令牌，请只分享给对应用户。','Aggregated subscriptions across child servers. URLs contain access tokens; share only with the intended user.'));
     button(tr('读取用户订阅','Load subscriptions'),box,async()=>{const tokens=await request('/subscriptions');list.replaceChildren();if(!Object.keys(tokens).length){empty(list,tr('暂无用户订阅','No subscriptions yet'),tr('进入节点的“入站与用户”，添加用户后再读取。','Add users in a node’s Inbounds & users editor, then reload.'));return;}
-      const publicPath=(await hostSettings()).subscriptionPath;
-      for(const [name,token] of Object.entries(tokens)){const row=block(list,name);if(publicPath){const url=location.origin+publicPath.replace(/\/$/,'')+'/'+encodeURIComponent(token);const link=field(row,tr('订阅地址','Subscription URL'),url);link.readOnly=true;button(tr('复制订阅地址','Copy subscription URL'),row,async()=>{await copyText(url);output(tr('订阅地址已复制','Subscription URL copied'));});}else{const value=field(row,tr('订阅令牌','Subscription token'),token,'password');value.readOnly=true;button(tr('复制令牌','Copy token'),row,()=>copyText(token));}}
+      const settings = await hostSettings();
+      for(const [name,token] of Object.entries(tokens).sort(([a],[b])=>a.localeCompare(b))){
+        const row=block(list,name);
+        const url=subscriptionOrigin(settings)+subscriptionPublicPath(settings,token);
+        const link=field(row,tr('订阅地址','Subscription URL'),url);link.readOnly=true;
+        const actions=el('div',undefined,row,{className:'fleet-toolbar'});
+        button(tr('复制订阅地址','Copy subscription URL'),actions,async()=>{await copyText(url);output(tr('订阅地址已复制','Subscription URL copied'));});
+        button(upT('hub.preview'),actions,()=>previewSubscription(name));
+      }
     },true);const list=el('div',undefined,box);
   }
-  function renderBackup(content) {
-    const box=block(content,tr('备份与恢复','Backup & restore'),tr('完整备份保存主机设置、节点身份、节点配置及恢复所需文件。迁移或更新前建议先下载。','Full backups contain host settings, node identities, policies and recovery files. Download one before migration or upgrades.'));
-    el('a',t('backup'),box,{className:'primary-btn',href:(typeof panelURL==='function'?panelURL('api/fleet/backup'):'./api/fleet/backup'),download:'fleet-backup.json'});
+  function renderBackup(content, migrationOnly = false) {
+    if (!migrationOnly) {
+      const box=block(content,tr('备份与恢复','Backup & restore'),tr('完整备份保存主机设置、节点身份、节点配置及恢复所需文件。迁移或更新前建议先下载。','Full backups contain host settings, node identities, policies and recovery files. Download one before migration or upgrades.'));
+      el('a',t('backup'),box,{className:'primary-btn',href:controlBase+'api/fleet/backup',download:'fleet-backup.json'});
+    }
     const grid=el('div',undefined,content,{className:'fleet-two-columns'});
-    const legacy=block(grid,tr('导入历史数据','Import historical data'),tr('选择旧版 merit.json，完成后可下载转换日志。重复导入会合并既有节点。','Choose an old merit.json file. Download the conversion log afterward; repeated imports merge existing nodes.'));
-    const file=field(legacy,t('import'),'','file');file.accept='.json';
-    button(tr('导入并转换','Import and convert'),legacy,async()=>{if(!file.files[0])throw new Error(tr('请先选择 JSON 文件','Choose a JSON file first'));const result=await request('/import/merit',JSON.parse(await file.files[0].text()));await load();output(result);const blob=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=el('a',t('downloadLog'),root.querySelector('#fleet-content'),{href:blob,download:'merit-conversion-log.json',className:'outline-btn'});a.onclick=()=>setTimeout(()=>URL.revokeObjectURL(blob),1000);});
+    if (migrationOnly) {
+      const legacy=block(grid,tr('导入历史数据','Import historical data'),tr('选择旧版 merit.json，完成后可下载转换日志。重复导入会合并既有节点。','Choose an old merit.json file. Download the conversion log afterward; repeated imports merge existing nodes.'));
+      const file=field(legacy,t('import'),'','file');file.accept='.json';
+      button(tr('导入并转换','Import and convert'),legacy,async()=>{if(!file.files[0])throw new Error(tr('请先选择 JSON 文件','Choose a JSON file first'));const result=await request('/import/merit',JSON.parse(await file.files[0].text()));await load();output(result);const blob=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=el('a',t('downloadLog'),root.querySelector('#fleet-content'),{href:blob,download:'merit-conversion-log.json',className:'outline-btn'});a.onclick=()=>setTimeout(()=>URL.revokeObjectURL(blob),1000);});
+      return;
+    }
     const restore=block(grid,t('restore'),tr('恢复会替换当前舰队数据，请确认备份来自可信来源。','Restoring replaces current fleet data. Use a trusted backup.')),restoreFile=field(restore,tr('完整舰队备份 JSON','Full fleet backup JSON'),'','file');restoreFile.accept='.json';
     button(t('restore'),restore,async()=>{if(!restoreFile.files[0])throw new Error(tr('请先选择备份文件','Choose a backup first'));if(await upConfirm(tr('恢复将替换当前主机与舰队数据，继续吗？','Restore and replace current host and fleet data?'),{danger:true})){await request('/backup',{action:'restore',backup:JSON.parse(await restoreFile.files[0].text())});await load();output(tr('备份恢复完成','Backup restored'));}});
     const dav=details(content,tr('WebDAV 远程备份','WebDAV remote backup')),davURL=field(dav,'WebDAV URL','','url');davURL.placeholder='https://backup.example/fleet-backup.json';const user=field(dav,t('username')),pass=field(dav,t('password'),'','password');pass.autocomplete='new-password';
@@ -421,6 +525,7 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     panelHead(issueCard,tr('申请证书','Issue a certificate'),tr('证书任务在所选子服务器本地执行，不需要预先创建 TLS 入站。','The certificate task runs on the selected child server and does not require a TLS inbound first.'));
     const issueFields=el('div',undefined,issueCard,{className:'fleet-certificate-form-grid'});
     const name=field(issueFields,tr('证书名称','Certificate name'));
+    name.id='fleet-issue-name';
     const domain=field(issueFields,tr('证书域名','Certificate domain'));
     const dns=pick(issueFields,tr('验证方式','Challenge'),[['',tr('HTTP 验证（需开放 80 端口）','HTTP challenge (port 80 required)')],['dns_cf',tr('Cloudflare DNS','Cloudflare DNS')]],'');
     const issueCredential=pick(issueFields,tr('签发与续期凭据','Issuance and renewal credentials'),[['',tr('默认凭据','Default credentials')]],'');
@@ -682,5 +787,5 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     }
     updateTasks();
   }
-  return {render,update,output};
+  return {render,update,output,open:go,add:addServer,preview:previewSubscription,current:()=>ui.tab,tabs:hub=>tabGroups[hub]||tabGroups.fleet};
 };

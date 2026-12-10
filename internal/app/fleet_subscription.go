@@ -41,6 +41,16 @@ type fleetSubscriptionNode struct {
 	model *fleetSubscriptionModel
 }
 
+func (node fleetSubscriptionNode) subscriptionStatus() string {
+	if !node.Online || !node.Running {
+		return "Offline"
+	}
+	if !node.Applied {
+		return "Pending"
+	}
+	return "Online"
+}
+
 func parseFleetSubscriptionModel(node control.SubscriptionNode) *fleetSubscriptionModel {
 	model := &fleetSubscriptionModel{}
 	var state State
@@ -185,7 +195,7 @@ func (a *App) fleetSubscriptionSnapshot(path string) (subscriptionSnapshot, subs
 			if usage, ok := node.Traffic[in.ID]; ok {
 				in.Traffic = subscriptionTrafficStats(usage)
 			}
-			snapshot.Clients = append(snapshot.Clients, subscriptionClient{Inbound: in, Client: client, Server: node.Address})
+			snapshot.Clients = append(snapshot.Clients, subscriptionClient{Inbound: in, Client: client, Server: node.Address, NodeStatus: node.subscriptionStatus()})
 		}
 		for _, s := range node.model.sidecars[username] {
 			snapshot.FleetSidecars = append(snapshot.FleetSidecars, fleetSubscriptionSidecar{NodeName: node.Name, Server: node.Address, Config: s})

@@ -9,6 +9,7 @@
 (() => {
   const root = $('#subtpl-root');
   if (!root) return;
+  root.innerHTML = '<div class="mihomo-actionbar"><button type="button" class="primary-btn" id="subtpl-import" data-i18n="subtpl.import">Import Template</button><p class="subtpl-note" data-i18n="subtpl.hint"></p></div><div class="mihomo-card"><div class="subtpl-sections"><details class="setting-section" open><summary data-i18n="subtpl.listTitle">Templates</summary><div class="setting-section-body" id="subtpl-list"></div></details></div></div>';
   let view = null, loading = false, viewModal = null, importModal = null;
 
   const request = async (path, options = {}) => {
@@ -115,8 +116,8 @@
     viewModal.className = 'modal-backdrop';
     viewModal.innerHTML = `<section class="modal-panel subtpl-modal" role="dialog" aria-modal="true" aria-labelledby="subtpl-view-title"><header class="modal-titlebar"><span id="subtpl-view-title"></span><button type="button" class="modal-close" data-subtpl-close aria-label="Close" data-i18n-aria="common.close">${SF('close')}</button></header><div class="modal-content"><textarea class="subtpl-code" id="subtpl-view-code" readonly spellcheck="false"></textarea></div><footer class="modal-footer"><button type="button" class="outline-btn" id="subtpl-view-download" data-i18n="subtpl.download">Download</button><button type="button" class="outline-btn" id="subtpl-view-copy" data-i18n="common.copy">Copy</button><button type="button" class="primary-btn" data-subtpl-close data-i18n="common.close">Close</button></footer></section>`;
     document.body.appendChild(viewModal);
-    $$('[data-subtpl-close]', viewModal).forEach(button => button.onclick = () => closeModal(viewModal));
-    viewModal.onclick = event => { if (event.target === viewModal) closeModal(viewModal); };
+    $$('[data-subtpl-close]', viewModal).forEach(button => button.onclick = () => UPDrawers.close(viewModal));
+    viewModal.onclick = event => { if (event.target === viewModal) UPDrawers.close(viewModal); };
     $('#subtpl-view-copy').onclick = () => copyShareText($('#subtpl-view-code').value, upT('subtpl.copied'));
     return viewModal;
   };
@@ -127,7 +128,8 @@
     const title = builtin ? `${upT('subtpl.builtinName')} · ${variantLabel(view.variant)}` : findName(id);
     try {
       const data = await request('/api/sub-templates/content?id=' + encodeURIComponent(id) + (builtin ? '&variant=' + encodeURIComponent(view.variant) : ''));
-      openModal(viewModal.id);
+      upApply(viewModal);
+      UPDrawers.open(viewModal);
       $('#subtpl-view-title').textContent = title;
       $('#subtpl-view-code').value = data.content;
       $('#subtpl-view-download').onclick = () => downloadText(`UnifiedProxy-template-${builtin ? view.variant : id}.yaml`, data.content, 'application/yaml');
@@ -142,8 +144,8 @@
     importModal.className = 'modal-backdrop';
     importModal.innerHTML = `<section class="modal-panel subtpl-modal" role="dialog" aria-modal="true" aria-labelledby="subtpl-import-title"><header class="modal-titlebar"><span id="subtpl-import-title" data-i18n="subtpl.importTitle">Import Template</span><button type="button" class="modal-close" data-subtpl-close aria-label="Close" data-i18n-aria="common.close">${SF('close')}</button></header><div class="modal-content"><p class="subtpl-note" data-i18n="subtpl.importNote">Paste a Mihomo subscription or template, or load it from a text file.</p><label class="subtpl-field"><span data-i18n="subtpl.name">Name</span><input id="subtpl-import-name" maxlength="64" autocomplete="off"></label><div class="subtpl-file"><button type="button" class="outline-btn" id="subtpl-import-file-button" data-i18n="subtpl.fromFile">Load from file</button><span id="subtpl-import-file-name"></span><input type="file" id="subtpl-import-file" accept=".yaml,.yml,.txt,.conf,text/plain,application/yaml" hidden></div><textarea class="subtpl-code" id="subtpl-import-content" spellcheck="false" placeholder="mixed-port: 7890&#10;proxy-groups:&#10;  ...&#10;rules:&#10;  ..."></textarea><div class="subtpl-preview" id="subtpl-import-preview" hidden><strong data-i18n="subtpl.previewTitle">After cleaning</strong><p id="subtpl-import-stats"></p><textarea class="subtpl-code" id="subtpl-import-cleaned" readonly spellcheck="false"></textarea></div><div class="cs-error" id="subtpl-import-error" role="alert" hidden></div></div><footer class="modal-footer"><button type="button" class="outline-btn" data-subtpl-close data-i18n="common.cancel">Cancel</button><button type="button" class="outline-btn" id="subtpl-import-preview-button" data-i18n="subtpl.preview">Preview</button><button type="button" class="primary-btn" id="subtpl-import-save" data-i18n="common.save">Save</button></footer></section>`;
     document.body.appendChild(importModal);
-    $$('[data-subtpl-close]', importModal).forEach(button => button.onclick = () => closeModal(importModal));
-    importModal.onclick = event => { if (event.target === importModal) closeModal(importModal); };
+    $$('[data-subtpl-close]', importModal).forEach(button => button.onclick = () => UPDrawers.close(importModal));
+    importModal.onclick = event => { if (event.target === importModal) UPDrawers.close(importModal); };
     const fileInput = $('#subtpl-import-file');
     $('#subtpl-import-file-button').onclick = () => fileInput.click();
     fileInput.onchange = async () => {
@@ -194,7 +196,7 @@
     try {
       const data = await request('/api/sub-templates/import', {method: 'POST', body: JSON.stringify({name, content})});
       view = data.view; render();
-      closeModal(importModal);
+      UPDrawers.close(importModal);
       toast(upT('subtpl.imported', {name}));
     } catch (error) { setImportError(error.message); }
     finally { button.disabled = false; }
@@ -206,7 +208,8 @@
     $('#subtpl-import-content').value = '';
     $('#subtpl-import-file-name').textContent = '';
     resetPreview();
-    openModal(importModal.id);
+    upApply(importModal);
+    UPDrawers.open(importModal);
   };
 
   $('#subtpl-import').onclick = openImport;

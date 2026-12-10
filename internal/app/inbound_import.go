@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,6 +48,16 @@ func (a *App) handleInboundImport(w http.ResponseWriter, r *http.Request) {
 	inbound, err := parseMihomoInboundYAML(input.YAML)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr(err.Error())})
+		return
+	}
+	if r.URL.Path == "/api/tools/inbound-yaml" {
+		inbound, err = normalizeInboundForSave(inbound)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr(err.Error())})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, apiResponse{OK: true, Data: inbound})
 		return
 	}
 	if err = a.manager.saveInbound(inbound); err != nil {
@@ -133,6 +144,11 @@ func probeInboundPort(network, address string) error {
 	return listener.Close()
 }
 
+func inboundAddressInUse(err error) bool {
+	const wsaAddressInUse = syscall.Errno(10048)
+	return errors.Is(err, syscall.EADDRINUSE) || (runtime.GOOS == "windows" && errors.Is(err, wsaAddressInUse))
+}
+
 func inboundBindNetworks(in Inbound) (tcp, udp bool) {
 	switch in.Type {
 	case "hysteria2", "hysteria2-realm", "tuic", "shadowquic":
@@ -158,8 +174,8 @@ func (m *CoreManager) checkInboundBindLocked(in Inbound) error {
 		}
 	}
 	address := net.JoinHostPort(listen, strconv.Itoa(in.Port))
-	if (tcp && errors.Is(probeInboundPort("tcp", address), syscall.EADDRINUSE)) ||
-		(udp && errors.Is(probeInboundPort("udp", address), syscall.EADDRINUSE)) {
+	if (tcp && inboundAddressInUse(probeInboundPort("tcp", address))) ||
+		(udp && inboundAddressInUse(probeInboundPort("udp", address))) {
 		return fmt.Errorf("入站监听地址已被占用: %s", address)
 	}
 	return nil

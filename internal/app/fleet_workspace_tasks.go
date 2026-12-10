@@ -11,7 +11,7 @@ import (
 
 func (f *fleetConsole) policyTask(id string, desired *fleet.DesiredState) *fleet.Task {
 	node := f.store.Node(id)
-	if node.Status.Revision == desired.Revision && node.Status.Digest == desired.Digest {
+	if node == nil || (node.Status.Revision == desired.Revision && node.Status.Digest == desired.Digest) {
 		return nil
 	}
 	tasks := f.store.Tasks()

@@ -21,8 +21,9 @@ const subscriptionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 const subscriptionPathPrefix = "/sub"
 
 type subscriptionNode struct {
-	Name string
-	URL  string
+	Name   string
+	URL    string
+	Status string
 }
 
 type subscriptionPageData struct {
@@ -33,8 +34,7 @@ type subscriptionPageData struct {
 	ClashEnabled    bool
 	ClientToggles   string
 	StaticURL       string
-	// AssetBase is the public folder of the shared UI assets; UITheme picks
-	// the same five-palette color system as the panel pages.
+	// AssetBase is the public folder of the shared UI assets.
 	AssetBase       string
 	UITheme         string
 	DefaultLanguage string
@@ -42,6 +42,8 @@ type subscriptionPageData struct {
 	Downloaded      string
 	Uploaded        string
 	Usage           string
+	QuotaLimited    bool
+	QuotaPercent    float64
 	LegacyCombined  string
 	Total           string
 	LastOnline      string
@@ -71,9 +73,10 @@ type subscriptionPlanSummary struct {
 }
 
 type subscriptionClient struct {
-	Inbound Inbound
-	Client  Client
-	Server  string
+	Inbound    Inbound
+	Client     Client
+	Server     string
+	NodeStatus string
 }
 
 func allStateClients(inbounds []Inbound) []Client {
@@ -471,10 +474,14 @@ func (a *App) subscriptionSnapshot(path string) (subscriptionSnapshot, subscript
 		return subscriptionSnapshot{}, subscriptionFormatPage, false
 	}
 	snapshot := subscriptionSnapshot{Settings: settings, Inbounds: append([]Inbound(nil), a.manager.state.Inbounds...), Username: username, Token: token}
+	nodeStatus := "Offline"
+	if a.manager.runningLocked() {
+		nodeStatus = "Online"
+	}
 	for _, inbound := range snapshot.Inbounds {
 		for _, client := range inbound.Clients {
 			if subscriptionUsername(client) == username {
-				snapshot.Clients = append(snapshot.Clients, subscriptionClient{Inbound: inbound, Client: client})
+				snapshot.Clients = append(snapshot.Clients, subscriptionClient{Inbound: inbound, Client: client, NodeStatus: nodeStatus})
 			}
 		}
 	}
@@ -704,6 +711,10 @@ func renderSubscriptionPageAt(w http.ResponseWriter, r *http.Request, snapshot s
 		data.ClashURL = ""
 	}
 	if total > 0 {
+		data.QuotaLimited = true
+		data.QuotaPercent = min(100, 100*(float64(up)+float64(down)+float64(legacy))/float64(total))
+	}
+	if total > 0 {
 		data.Total = formatSubscriptionBytes(total)
 	}
 	if expiry > 0 {
@@ -787,7 +798,7 @@ func subscriptionLinks(snapshot subscriptionSnapshot, server string) []subscript
 			itemServer = item.Server
 		}
 		if link := subscriptionShareURL(item.Inbound, item.Client, itemServer); link != "" {
-			nodes = append(nodes, subscriptionNode{Name: subscriptionNodeName(item.Inbound), URL: link})
+			nodes = append(nodes, subscriptionNode{Name: subscriptionNodeName(item.Inbound), URL: link, Status: item.NodeStatus})
 		}
 	}
 	nodes = append(nodes, fleetSidecarLinks(snapshot, server)...)

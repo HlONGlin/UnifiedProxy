@@ -1,9 +1,44 @@
 package app
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
+
+func TestConfigDraftKeepsDelayedExpiryAndTraffic(t *testing.T) {
+	first := time.Date(2026, time.March, 10, 12, 0, 0, 0, time.UTC)
+	client := Client{ID: "alice", Name: "alice", Enabled: true, ExpireAfterDays: 7}
+	m := &CoreManager{state: State{Inbounds: []Inbound{{ID: "in", Type: "socks", Clients: []Client{client}}}}}
+	draft := configDraft{Base: configDraftRevision(m.state), Changes: []configDraftChange{{
+		Kind: "client", InboundID: "in", Client: &client,
+	}}}
+	client.Total = 1 << 30
+	stored := &m.state.Inbounds[0].Clients[0]
+	stored.ExpiryTime = first.AddDate(0, 0, 7).UnixMilli()
+	stored.FirstOnline = first.Format(time.RFC3339)
+	stored.Traffic.Down = 123
+	state, err := m.stageConfigDraftLocked(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := state.Inbounds[0].Clients[0]
+	if got.ExpiryTime != stored.ExpiryTime || got.Traffic != stored.Traffic || got.Total != client.Total {
+		t.Fatalf("staged edit lost quota or runtime state: %+v", got)
+	}
+	client.ExpireAfterDays = 14
+	state, err = m.stageConfigDraftLocked(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Inbounds[0].Clients[0].ExpiryTime; got != first.AddDate(0, 0, 14).UnixMilli() {
+		t.Fatalf("updated duration expires at %d", got)
+	}
+	stored.Total = 2 << 30
+	if _, err := m.stageConfigDraftLocked(draft); !errors.Is(err, errConfigDraftConflict) {
+		t.Fatalf("stale draft should conflict, got %v", err)
+	}
+}
 
 func TestMonthlyResetDayFollowsShortMonths(t *testing.T) {
 	at := func(year int, month time.Month, day, hour int) time.Time {

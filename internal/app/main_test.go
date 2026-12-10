@@ -143,7 +143,7 @@ func TestMihomoSettingsPageWiring(t *testing.T) {
 	content := string(index)
 	for _, needle := range []string{
 		`data-general="import"`, `id="inbound-import-modal"`, `id="inbound-import-form"`, `id="inbound-import-yaml"`,
-		`data-view="mihomo"`, `id="view-mihomo"`, `Mihomo Settings`, `id="mihomo-settings-root"`,
+		`data-view="mihomo"`, `id="view-mihomo"`, `hub.core`, `id="mihomo-settings-root"`,
 		`id="mihomo-add-outbound"`, `id="mihomo-add-rule"`, `id="mihomo-warp"`, `id="mihomo-save"`,
 		`mihomo-settings.css`, `mihomo-settings.js`,
 	} {
@@ -155,7 +155,8 @@ func TestMihomoSettingsPageWiring(t *testing.T) {
 		t.Fatal("the old Mihomo Config page must not remain in the sidebar or view list")
 	}
 	for file, needles := range map[string][]string{
-		"web/mihomo-settings.js":  {"function openOutboundModal", "function openRuleModal", "Routing Rule", "function openWarpModal", "/api/mihomo/settings"},
+		"web/mihomo-settings.js":  {"function openOutboundModal", "function openRuleModal", "Routing Rule", "function openWarpModal", "UPInspectors.apply"},
+		"web/inspectors.js":       {"/api/config-draft?action=", "window.UPInspectors"},
 		"web/mihomo-settings.css": {".mihomo-tabs", ".mihomo-table", ".mihomo-modal"},
 	} {
 		data, err := os.ReadFile(file)
@@ -1031,8 +1032,8 @@ func TestSubscriptionPageSettingsMenuWiring(t *testing.T) {
 	}
 	content := string(page)
 	for _, needle := range []string{
-		`id="settings-button"`, `id="settings-menu"`, `id="dark-mode"`, `data-appearance-slot`, `id="language-select"`,
-		`data-theme="light"`, `data-color-theme="{{.UITheme}}`, `appearance.js`, `themes.css`,
+		`id="settings-button"`, `id="settings-menu"`, `id="dark-mode"`, `id="language-select"`,
+		`data-theme="{{.UITheme}}"`, `appearance.js`, `themes.css`,
 		"function toggleSettings()", "function closeSettings(", "function applyTheme(", "function applyLanguage(",
 		"UPTheme.sync()", "up-language", "Panel Settings", "面板设置",
 		`id="android-btn"`, `id="ios-btn"`, `id="mac-btn"`, `class="client-menu"`, "function closeClientMenus(", "'/sing-box'", "'/v2box'", "'/shadowrocket'", "'/streisand'",
@@ -4828,15 +4829,15 @@ func TestSettingsPageReplicates3xUiLayout(t *testing.T) {
 	if !strings.Contains(string(dictionary), "'tool.generateSubPath': 'Generate new Subscription Path'") {
 		t.Fatal("the regenerate tooltip wording is missing from web/i18n.js")
 	}
-	pathStart := strings.Index(content, "function subscriptionPublicPath(")
-	if pathStart < 0 {
+	runtime, err := os.ReadFile("web/runtime.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathStart := strings.Index(string(runtime), "function subscriptionPublicPath(")
+	if pathStart < 0 || !strings.Contains(content, `src="static/runtime.js"`) {
 		t.Fatal("the frontend subscription path helpers are missing")
 	}
-	pathEnd := strings.Index(content[pathStart:], "function allSubscriptionLines(")
-	if pathEnd < 0 {
-		t.Fatal("the frontend subscription path helpers are missing")
-	}
-	if pathHelper := content[pathStart : pathStart+pathEnd]; strings.Contains(pathHelper, "panelPath") {
+	if strings.Contains(string(runtime[pathStart:]), "panelPath") {
 		t.Fatal("public subscription URLs must not include the panel URI path")
 	}
 	linesStart := strings.Index(content, "function allSubscriptionLines(")

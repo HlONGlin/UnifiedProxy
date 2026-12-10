@@ -19,12 +19,13 @@ const HeartbeatTimeout = 90 * time.Second
 // Heartbeat deliberately carries no runtime snapshot: maintenance may hold the
 // runtime lock for minutes, and an old snapshot must not overwrite newer data.
 type Heartbeat struct {
-	PublicIP string `json:"publicIP,omitempty"`
+	PublicIP  string `json:"publicIP,omitempty"`
+	LatencyMS int64  `json:"latencyMs,omitempty"`
 }
 
 var ErrUpgradePending = errors.New("verified upgrade is awaiting restart and health verification")
 
-var TaskKinds = []string{"apply-state", "collect-status", "test-egress", "kernel-switch", "geo-update", "cert-issue", "cert-renew", "cert-bind", "cert-delete", "cert-update", "cert-credentials", "cert-credentials-manage", "agent-upgrade", "purge", "core-control", "traffic-reset", "vpngate-install", "vpngate-reconnect", "outbound-delay"}
+var TaskKinds = []string{"apply-state", "collect-status", "test-egress", "kernel-switch", "geo-update", "cert-issue", "cert-renew", "cert-bind", "cert-delete", "cert-update", "cert-credentials", "cert-credentials-manage", "agent-upgrade", "purge", "core-control", "traffic-reset", "vpngate-install", "vpngate-reconnect", "outbound-delay", "validate-state"}
 
 type DesiredState struct {
 	NodeID       string          `json:"nodeId"`

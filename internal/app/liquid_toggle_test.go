@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestSubscriptionToggleAssetsOnBothListeners(t *testing.T) {
+func TestSubscriptionAppearanceAssetsOnBothListeners(t *testing.T) {
 	for _, prefix := range []string{"/sub", "", "/custom-sub"} {
 		app := &App{manager: &CoreManager{state: State{Settings: Settings{PanelPath: "/private-panel/", SubscriptionPath: prefix}}}}
 		base := strings.TrimSuffix(subscriptionAssetPublicPath(app.manager.state.Settings), "qrious2.min.js")
@@ -23,7 +23,7 @@ func TestSubscriptionToggleAssetsOnBothListeners(t *testing.T) {
 		} {
 			for name, want := range map[string][2]string{
 				"components.css":         {"text/css", "focus-visible"},
-				"themes.css":             {"text/css", "data-color-theme"},
+				"themes.css":             {"text/css", `data-theme="dark"`},
 				"appearance.js":          {"text/javascript", "UPTheme"},
 				"native-interactions.js": {"text/javascript", "pointercancel"},
 			} {

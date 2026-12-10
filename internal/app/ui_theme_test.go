@@ -5,30 +5,30 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 )
 
 func TestNormalizeUITheme(t *testing.T) {
-	for input, want := range map[string]string{"": "t0", " md3 ": "t0", "liquid": "t0", "shadcn": "t0", "t0": "t0", " t1 ": "t1", "t2": "t2", "t3": "t3", "t4": "t4", "T4": "t0", "glass": "t0", `t1"><script>`: "t0"} {
+	for input, want := range map[string]string{"": "light", " md3 ": "light", "liquid": "light", "shadcn": "light", "t0": "light", " t1 ": "light", "t2": "dark", "t3": "light", "t4": "light", " light ": "light", "dark": "dark", "T4": "light", "glass": "light", `t1"><script>`: "light"} {
 		if got := normalizeUITheme(input); got != want {
 			t.Fatalf("normalizeUITheme(%q)=%q want %q", input, got, want)
 		}
 	}
 }
 
-// The new contract is one component system for all palettes and old backups.
-func TestThemedPageKeepsOnlyTheChosenThemeAssets(t *testing.T) {
-	for _, name := range []string{"web/index.html", "web/login.html"} {
+func TestThemedPageUsesSharedThemeAssets(t *testing.T) {
+	for _, name := range []string{"web/index.html", "web/login.html", "web/fleet.html"} {
 		raw, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, theme := range []string{"t0", "t1", "t2", "t3", "t4", "shadcn", "md3", "liquid", "bogus"} {
+		for _, theme := range []string{"light", "dark", "t0", "t1", "t2", "t3", "t4", "shadcn", "md3", "liquid", "bogus"} {
 			out := themedPage(string(raw), theme)
-			if !strings.Contains(out, `data-color-theme="`+normalizeUITheme(theme)+`"`) || !strings.Contains(out, `data-theme="light"`) {
-				t.Fatalf("%s/%s: wrong axes", name, theme)
+			if !strings.Contains(out, `data-theme="`+normalizeUITheme(theme)+`"`) {
+				t.Fatalf("%s/%s: incorrect theme", name, theme)
 			}
 			for _, asset := range []string{"themes.css", "components.css", "appearance.js"} {
 				if !strings.Contains(out, "static/"+asset) {
@@ -46,12 +46,12 @@ func TestThemedPageKeepsOnlyTheChosenThemeAssets(t *testing.T) {
 
 func TestServedPagesUseTheSettingsTheme(t *testing.T) {
 	app := i18nTestApp(t)
-	for _, theme := range []string{"t0", "t1", "t2", "t3", "t4", "md3", "liquid"} {
+	for _, theme := range []string{"light", "dark", "t0", "t1", "t2", "t3", "t4", "md3", "liquid"} {
 		app.manager.state.Settings.UITheme = theme
-		for _, page := range []string{"web/index.html", "web/login.html"} {
+		for _, page := range []string{"web/index.html", "web/login.html", "web/fleet.html"} {
 			recorder := httptest.NewRecorder()
 			app.serveLocalizedPage(recorder, page)
-			if !strings.Contains(recorder.Body.String(), `data-color-theme="`+normalizeUITheme(theme)+`"`) {
+			if !strings.Contains(recorder.Body.String(), `data-theme="`+normalizeUITheme(theme)+`"`) {
 				t.Fatalf("%s theme %s not injected", page, theme)
 			}
 		}
@@ -63,18 +63,18 @@ func TestUIThemeSettingValidationAndMigration(t *testing.T) {
 	if err := m.load(); err != nil {
 		t.Fatal(err)
 	}
-	if m.state.Settings.UITheme != "t0" {
+	if m.state.Settings.UITheme != "light" {
 		t.Fatalf("default=%q", m.state.Settings.UITheme)
 	}
 	settings := m.state.Settings
 	settings.Password = ""
-	for _, theme := range []string{"shadcn", "md3", "liquid", "t0", "t1", "t2", "t3", "t4", ""} {
+	for _, theme := range []string{"light", "dark", "shadcn", "md3", "liquid", "t0", "t1", "t2", "t3", "t4", ""} {
 		settings.UITheme = theme
 		if err := m.updateSettings(settings); err != nil {
 			t.Fatalf("legacy/new setting %s rejected: %v", theme, err)
 		}
 		if normalizeUITheme(m.state.Settings.UITheme) != normalizeUITheme(theme) {
-			t.Fatalf("wrong palette for %s", theme)
+			t.Fatalf("wrong theme for %s", theme)
 		}
 	}
 	before := m.state.Settings
@@ -85,25 +85,30 @@ func TestUIThemeSettingValidationAndMigration(t *testing.T) {
 	if m.state.Settings.UITheme != before.UITheme {
 		t.Fatal("rejected update mutated appearance")
 	}
-	for _, legacy := range []string{"", "shadcn", "md3", "liquid"} {
-		m.state.Settings.UITheme = legacy
-		username := m.state.Settings.Username
-		panelPath := m.state.Settings.PanelPath
-		if err := m.saveLocked(); err != nil {
+	for _, legacy := range []string{"", "shadcn", "md3", "liquid", "t2", "t4"} {
+		state := copyState(m.state)
+		state.Settings.UITheme = legacy
+		state.Settings.Username = "legacy-user"
+		state.Settings.PanelPath = "/private/"
+		data, err := json.Marshal(state)
+		if err != nil {
 			t.Fatal(err)
 		}
-		reloaded := &CoreManager{dataDir: m.dataDir}
+		reloaded := &CoreManager{dataDir: t.TempDir()}
+		if err := os.WriteFile(filepath.Join(reloaded.dataDir, stateFileName), data, 0600); err != nil {
+			t.Fatal(err)
+		}
 		if err := reloaded.load(); err != nil {
 			t.Fatal(err)
 		}
-		if reloaded.state.Settings.UITheme != "t0" || reloaded.state.Settings.Username != username || reloaded.state.Settings.PanelPath != panelPath {
-			t.Fatal("legacy appearance migration changed nonappearance settings")
+		if reloaded.state.Settings.UITheme != normalizeUITheme(legacy) || reloaded.state.Settings.Username != state.Settings.Username || reloaded.state.Settings.PanelPath != state.Settings.PanelPath {
+			t.Fatalf("legacy theme %q migration failed; loaded %q", legacy, reloaded.state.Settings.UITheme)
 		}
 	}
 }
 
 func TestSubscriptionPageFollowsTheTheme(t *testing.T) {
-	for _, theme := range []string{"t0", "t1", "t2", "t3", "t4", "shadcn", "md3", "liquid"} {
+	for _, theme := range []string{"light", "dark", "t0", "t1", "t2", "t3", "t4", "shadcn", "md3", "liquid"} {
 		settings := Settings{PanelPath: "/panel/", SubscriptionPath: "/sub", ClashPath: "/clash", UITheme: theme}
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/sub/abc123def4567890", nil)
@@ -112,7 +117,7 @@ func TestSubscriptionPageFollowsTheTheme(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := recorder.Body.String()
-		for _, want := range []string{`data-color-theme="` + normalizeUITheme(theme) + `"`, `href="/sub/_assets/themes.css"`, `href="/sub/_assets/components.css"`, `src="/sub/_assets/appearance.js"`} {
+		for _, want := range []string{`data-theme="` + normalizeUITheme(theme) + `"`, `href="/sub/_assets/themes.css"`, `href="/sub/_assets/components.css"`, `src="/sub/_assets/appearance.js"`} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("subscription/%s missing %s", theme, want)
 			}
@@ -198,7 +203,7 @@ func TestThemeSegmentedRulesCoverAddedSecurityButtons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".segmented, .liquid-tabbar, #security-extra-toggles) > button {", ".segmented, .liquid-tabbar, #security-extra-toggles) > button.active {"} {
+	for _, want := range []string{".segmented, .pill-tabs, #security-extra-toggles) > button {", ".segmented, .pill-tabs, #security-extra-toggles) > button.active {"} {
 		if !strings.Contains(string(css), want) {
 			t.Fatalf("extra security controls lost state rule %s", want)
 		}

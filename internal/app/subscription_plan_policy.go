@@ -149,16 +149,24 @@ func (f *fleetConsole) publishWithSubscriptionPlans(id string, state State, cert
 }
 
 func (f *fleetConsole) publishFleetState(id string, state State, certificates []fleet.Certificate, sidecars []fleet.Sidecar) (*fleet.DesiredState, error) {
+	desired, err := prepareFleetState(state, certificates, sidecars)
+	if err != nil {
+		return nil, err
+	}
+	return f.store.SetDesired(id, desired)
+}
+
+func prepareFleetState(state State, certificates []fleet.Certificate, sidecars []fleet.Sidecar) (fleet.DesiredState, error) {
 	// Wire YAML is a stable projection. Local clocks enforce per-client expiry.
 	yaml, err := renderStateConfigAt(state, 0)
 	if err != nil {
-		return nil, err
+		return fleet.DesiredState{}, err
 	}
 	model, err := json.Marshal(state)
 	if err != nil {
-		return nil, err
+		return fleet.DesiredState{}, err
 	}
-	return f.store.SetDesired(id, fleet.DesiredState{MihomoYAML: string(yaml), Model: model, Certificates: certificates, Sidecars: sidecars})
+	return fleet.DesiredState{MihomoYAML: string(yaml), Model: model, Certificates: certificates, Sidecars: sidecars}, nil
 }
 
 func (f *fleetConsole) syncSubscriptionPolicies(store subscriptionPlanStore, nodes func(string) *control.Node, now time.Time) error {

@@ -462,6 +462,19 @@ func (a *App) handleClients(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *CoreManager) saveClient(inboundID string, client Client) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := stageClient(&m.state, inboundID, client); err != nil {
+		return err
+	}
+	if err := m.ensureSubscriptionTokensLocked([]Client{client}); err != nil {
+		return err
+	}
+	m.pruneSubscriptionTokensLocked(m.state.Inbounds)
+	return m.saveLocked()
+}
+
+func stageClient(state *State, inboundID string, client Client) error {
 	if strings.TrimSpace(client.Name) == "" {
 		return fmt.Errorf("客户端名称不能为空")
 	}
@@ -477,10 +490,8 @@ func (m *CoreManager) saveClient(inboundID string, client Client) error {
 	if err := validateClientSchedule(client); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for inboundIndex := range m.state.Inbounds {
-		inbound := &m.state.Inbounds[inboundIndex]
+	for inboundIndex := range state.Inbounds {
+		inbound := &state.Inbounds[inboundIndex]
 		if inbound.ID != inboundID {
 			continue
 		}
@@ -509,6 +520,7 @@ func (m *CoreManager) saveClient(inboundID string, client Client) error {
 		}
 		for clientIndex := range inbound.Clients {
 			if inbound.Clients[clientIndex].ID == client.ID {
+				client.CreatedAt = valueOr(inbound.Clients[clientIndex].CreatedAt, client.CreatedAt)
 				client.Traffic = inbound.Clients[clientIndex].Traffic
 				carryClientSchedule(inbound.Clients[clientIndex], &client, time.Now())
 				client.LastOnline = inbound.Clients[clientIndex].LastOnline
@@ -519,22 +531,14 @@ func (m *CoreManager) saveClient(inboundID string, client Client) error {
 					return err
 				}
 				inbound.Clients[clientIndex] = client
-				if err := m.ensureSubscriptionTokensLocked([]Client{client}); err != nil {
-					return err
-				}
-				m.pruneSubscriptionTokensLocked(m.state.Inbounds)
-				return m.saveLocked()
+				return nil
 			}
 		}
 		if err := validateClientIdentities(Inbound{Type: inbound.Type, Clients: append(append([]Client(nil), inbound.Clients...), client)}); err != nil {
 			return err
 		}
 		inbound.Clients = append(inbound.Clients, client)
-		if err := m.ensureSubscriptionTokensLocked([]Client{client}); err != nil {
-			return err
-		}
-		m.pruneSubscriptionTokensLocked(m.state.Inbounds)
-		return m.saveLocked()
+		return nil
 	}
 	return fmt.Errorf("Inbound 不存在")
 }
@@ -542,8 +546,16 @@ func (m *CoreManager) saveClient(inboundID string, client Client) error {
 func (m *CoreManager) deleteClient(inboundID, clientID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for inboundIndex := range m.state.Inbounds {
-		inbound := &m.state.Inbounds[inboundIndex]
+	if err := stageClientDeletion(&m.state, inboundID, clientID); err != nil {
+		return err
+	}
+	m.pruneSubscriptionTokensLocked(m.state.Inbounds)
+	return m.saveLocked()
+}
+
+func stageClientDeletion(state *State, inboundID, clientID string) error {
+	for inboundIndex := range state.Inbounds {
+		inbound := &state.Inbounds[inboundIndex]
 		if inbound.ID != inboundID {
 			continue
 		}
@@ -553,8 +565,7 @@ func (m *CoreManager) deleteClient(inboundID, clientID string) error {
 		for clientIndex := range inbound.Clients {
 			if inbound.Clients[clientIndex].ID == clientID {
 				inbound.Clients = append(inbound.Clients[:clientIndex], inbound.Clients[clientIndex+1:]...)
-				m.pruneSubscriptionTokensLocked(m.state.Inbounds)
-				return m.saveLocked()
+				return nil
 			}
 		}
 	}

@@ -1,10 +1,8 @@
 (() => {
-  const bar=$('#settings-tabbar'),auth=$('#settings-pane-authentication');
-  if(!bar||!auth)return;
+  const host=$('#peer-pane');
+  if(!host||document.documentElement.dataset.workspace)return;
   let state=null,loading=false,busy=false,localDirty=false,timer=null,epoch=0;
-  const tab=document.createElement('button');tab.type='button';tab.dataset.settingsTab='multi-control';tab.innerHTML=''+SF('multi-control')+'<span data-i18n="mc.title">Multi-control</span>';
-  bar.appendChild(tab);
-  const pane=document.createElement('div');pane.className='settings-pane';pane.id='settings-pane-multi-control';
+  const pane=document.createElement('div');pane.id='settings-pane-multi-control';
   pane.innerHTML=`<div class="mc-notice" data-i18n="mc.notice">所有面板都是对等节点，配对后自动发现网络成员并尝试直连。需要同步入站时，请在 Inbounds → General Actions → Sync Inbound 中选择目标和 Client。</div>
     <div class="multi-control-sections">
       <details class="setting-section" open><summary data-i18n="mc.title">Multi-control</summary><div class="setting-section-body">
@@ -23,7 +21,7 @@
       </div></details>
     </div>
     <div id="mc-summary" class="mc-summary"></div><div id="mc-error" role="alert" hidden></div>`;
-  auth.parentNode.insertBefore(pane,auth);
+  host.append(pane);
   const tokenModal=document.createElement('div');tokenModal.className='modal-backdrop';tokenModal.id='mc-token-modal';
   tokenModal.innerHTML=`<section class="modal-panel mc-modal" role="dialog" aria-modal="true" aria-labelledby="mc-token-title"><header class="modal-titlebar"><span id="mc-token-title" data-i18n="mc.pairingToken">Pairing Token</span><button type="button" class="modal-close" data-mc-close aria-label="Close" data-i18n-aria="common.close">${SF('close')}</button></header><div class="modal-content"><p data-i18n="mc.tokenModalDesc">持有 token 的面板可与本机配对，并发现网络成员。支持手动输入或生成 16-32 位小写字母和数字混合格式；重新生成或停用后，已配对的节点仍保持联机。</p><div class="mc-token-box"><input id="mc-token" aria-label="Pairing Token" data-i18n-aria="mc.pairingToken" placeholder="输入 16-32 位小写字母和数字，或点击生成" data-i18n-placeholder="mc.tokenPlaceholder" minlength="16" maxlength="32" pattern="[a-z0-9]{16,32}" autocomplete="off" spellcheck="false"><button class="outline-btn" type="button" id="mc-token-copy" data-i18n="common.copy">复制</button></div><div class="mc-modal-actions"><button class="primary-btn" type="button" id="mc-token-save" data-i18n="mc.saveToken">保存 Token</button><button class="outline-btn" type="button" id="mc-token-generate">生成 Token</button><button class="danger-btn" type="button" id="mc-token-disable" data-i18n="mc.disableToken">停用 Token</button></div><div class="mc-modal-error" role="alert" hidden></div></div></section>`;
   const connectionsModal=document.createElement('div');connectionsModal.className='modal-backdrop';connectionsModal.id='mc-connections-modal';
@@ -72,7 +70,7 @@
   async function run(modal,action){if(busy)return;setBusy(true);modal?modalError(modal,''):error('');try{await action();}catch(e){modal?modalError(modal,e.message):error(e.message);}finally{setBusy(false);}}
   async function load(){if(loading||busy)return;loading=true;const version=epoch;try{const result=await api('/api/multi-control');if(version===epoch){state=result;render();error('');}}catch(e){if(version===epoch)error(e.message);}finally{loading=false;}}
   async function saveLocal(){state=await api('/api/multi-control/settings',{method:'PUT',body:JSON.stringify({name:$('#mc-name').value.trim(),endpoint:$('#mc-endpoint').value.trim()})});localDirty=false;render();}
-  tab.onclick=()=>{$$('[data-settings-tab]').forEach(item=>item.classList.toggle('active',item===tab));$$('.settings-pane').forEach(item=>item.classList.toggle('active',item===pane));if(typeof syncInkBars==='function')syncInkBars();load();};
+  document.addEventListener("up-view", event => {if(event.detail==="peers")load();});
   for(const field of [$('#mc-name'),$('#mc-endpoint')])field.oninput=()=>{localDirty=true;$('#mc-local-status').textContent=upT('mc.localUnsaved');};
   $('#mc-local-form').onsubmit=event=>{event.preventDefault();run(null,saveLocal);};
   $('#mc-token-open').onclick=()=>{if(!state)return;openModal('mc-token-modal');run(tokenModal,async()=>{const data=await api('/api/multi-control/token');$('#mc-token').value=data.token;});};
@@ -103,6 +101,6 @@
   }
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!busy){closeModal(tokenModal);closeModal(connectionsModal);closeModal(devicesModal);}});
   window.addEventListener('up-langchange',()=>{if(state)render();renderDevices();});
-  timer=setInterval(()=>{if(app.currentView==='settings'&&(pane.classList.contains('active')||connectionsModal.classList.contains('open')))load();},5000);
+  timer=setInterval(()=>{if(app.currentView==='peers'||connectionsModal.classList.contains('open'))load();},5000);
   window.addEventListener('pagehide',()=>clearInterval(timer));
 })();

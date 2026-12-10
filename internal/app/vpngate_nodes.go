@@ -20,6 +20,7 @@ const (
 	// VPNGate publishes its volunteer list over plain HTTP only; the payload is
 	// treated as untrusted data and only IP/port/country are ever used.
 	vpnGateListURL     = "http://www.vpngate.net/api/iphone/"
+	vpnGateListMirror  = "https://raw.githubusercontent.com/sinspired/VpngateAPI/main/servers.csv"
 	vpnGateListTTL     = 10 * time.Minute
 	vpnGateListLimit   = 16 << 20
 	vpnGateListTimeout = 45 * time.Second
@@ -113,13 +114,28 @@ func (c *vpnGateNodeCache) fetch(ctx context.Context, now func() time.Time) ([]V
 }
 
 func downloadVPNGateList(ctx context.Context) ([]VPNGateNode, error) {
+	nodes, primaryErr := downloadVPNGateListSource(ctx, vpnGateListURL)
+	if primaryErr == nil {
+		return nodes, nil
+	}
+	// VPNGate returns an empty ASP.NET page to some datacenter addresses. The
+	// public mirror publishes the same CSV shape; parsing remains restricted to
+	// public IPv4 endpoints and the remote port from the embedded profile.
+	nodes, mirrorErr := downloadVPNGateListSource(ctx, vpnGateListMirror)
+	if mirrorErr == nil {
+		return nodes, nil
+	}
+	return nil, fmt.Errorf("%v; mirror: %w", primaryErr, mirrorErr)
+}
+
+func downloadVPNGateListSource(ctx context.Context, source string) ([]VPNGateNode, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, vpnGateListTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, vpnGateListURL, nil)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, source, nil)
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("User-Agent", "UnifiedProxy/"+appVersion)
+	request.Header.Set("User-Agent", "Mozilla/5.0 (compatible; UnifiedProxy/"+appVersion+")")
 	response, err := (&http.Client{Timeout: vpnGateListTimeout}).Do(request)
 	if err != nil {
 		return nil, err

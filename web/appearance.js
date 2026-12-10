@@ -1,81 +1,52 @@
-/* UnifiedProxy palette controls. References: Vercel, Claude/Anthropic, Sentry,
- * Supabase, Stripe via awesome-design-md (MIT). UnifiedProxy application attribution in NOTICE. */
-(function () {
-  'use strict';
+(() => {
   const root = document.documentElement;
-  const labels = ['T0 黑白 · 墨 · Vercel', 'T1 暖纸陶土 · Claude / Anthropic',
-    'T2 夜紫荧光 · Sentry（首次默认暗色）', 'T3 翡翠绿 · Supabase', 'T4 靛紫 · Stripe'];
-  const valid = value => /^t[0-4]$/.test(value || '');
-  const get = key => { try { return localStorage.getItem(key); } catch { return null; } };
-  const put = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
-  const readModes = () => { try { return JSON.parse(get('up-appearance-modes') || '{}') || {}; } catch { return {}; } };
-  let modes = readModes();
-  let transitionTimer;
-  function colorTransition() {
-    root.classList.add('up-theme-changing');
-    clearTimeout(transitionTimer);
-    transitionTimer=setTimeout(()=>root.classList.remove('up-theme-changing'),150);
+  const preferenceKey = 'up-theme';
+  const isMode = value => value === 'light' || value === 'dark';
+  function stored(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
   }
-  let color = valid(get('up-color-theme')) ? get('up-color-theme') : (valid(root.dataset.colorTheme) ? root.dataset.colorTheme : 't0');
-  let theme = modes[color] || get('up-theme') || (get('up-is-ultra-dark') === 'true' ? 'dark' : get('up-theme')) || (color === 't2' ? 'dark' : 'light');
-  theme = theme === 'dark' ? 'dark' : 'light';
+
+  const defaultMode = root.dataset.theme === 'dark' ? 'dark' : 'light';
+  function preferredMode() {
+    const mode = stored(preferenceKey);
+    if (isMode(mode)) return mode;
+    const palette = stored('up-color-theme');
+    try {
+      const oldMode = JSON.parse(stored('up-appearance-modes') || '{}')?.[palette];
+      if (isMode(oldMode)) return oldMode;
+    } catch {}
+    return stored('up-is-ultra-dark') === 'true' || palette === 't2' ? 'dark' : defaultMode;
+  }
+
+  let mode = preferredMode();
   function sync() {
-    root.dataset.colorTheme = color;
-    root.dataset.theme = theme;
-    root.classList.toggle('dark', theme === 'dark');
-    document.body?.classList.toggle('dark', theme === 'dark');
-    document.querySelectorAll('[data-color-picker]').forEach(el => { el.value = color; });
-    document.querySelectorAll('[data-palette]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.palette === color)));
-    document.querySelectorAll('#sidebar-dark-toggle, #dark-mode, #theme-dark').forEach(el => { el.checked = theme === 'dark'; });
-    document.querySelectorAll('[data-mode]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.mode === theme)));
-    const setting = document.querySelector('[name="uiTheme"]');
-    if (setting) setting.value = color;
+    root.dataset.theme = mode;
+    document.querySelectorAll('#sidebar-dark-toggle, #dark-mode, #theme-dark').forEach(input => {
+      input.checked = mode === 'dark';
+    });
+    document.querySelectorAll('[data-theme-toggle]').forEach(button => {
+      button.setAttribute('aria-pressed', String(mode === 'dark'));
+    });
   }
-  function setMode(value, manual = true) {
-    colorTransition();
-    theme = value === 'dark' || value === true ? 'dark' : 'light';
-    if (manual) { modes[color] = theme; put('up-appearance-modes', JSON.stringify(modes)); }
-    put('up-theme', theme); put('up-theme', theme); sync();
+
+  function setMode(value) {
+    mode = value === 'dark' || value === true ? 'dark' : 'light';
+    try { localStorage.setItem(preferenceKey, mode); } catch {}
+    sync();
+    root.dispatchEvent(new CustomEvent('up-appearance-change', {detail: {mode}}));
   }
-  function setColor(value) {
-    if (!valid(value)) return;
-    colorTransition();
-    const changed = value !== color;
-    color = value;
-    if (modes[color]) theme = modes[color];
-    else if (changed && color === 't2') theme = 'dark';
-    put('up-color-theme', color); put('up-theme', theme); sync();
-    root.dispatchEvent(new CustomEvent('up-appearance-change', { detail: { color, theme } }));
-  }
-  function picker() {
-    const el = document.createElement('select');
-    el.setAttribute('data-color-picker', ''); el.setAttribute('data-no-swift-picker', '');
-    el.setAttribute('aria-label', '配色主题 / Color theme');
-    labels.forEach((label, i) => el.add(new Option(label, 't' + i)));
-    el.value = color; el.onchange = () => setColor(el.value);
-    return el;
-  }
-  window.UPTheme = { setMode, setColor, sync, labels, get color() { return color; }, get mode() { return theme; } };
+
+  window.UPTheme = {setMode, sync, get mode() { return mode; }};
   sync();
   document.addEventListener('DOMContentLoaded', () => {
-    document.querySelectorAll('[data-appearance-slot]').forEach(slot => slot.append(picker()));
-    const setting = document.querySelector('[name="uiTheme"]');
-    if (setting) {
-      setting.setAttribute('data-no-swift-picker', '');
-      setting.replaceChildren(...labels.map((label, i) => new Option(label, 't' + i)));
-      setting.onchange = () => setColor(setting.value);
-    }
-    document.querySelectorAll('[data-palette]').forEach(el => el.onclick = () => setColor(el.dataset.palette));
-    document.querySelectorAll('[data-mode]').forEach(el => el.onclick = () => setMode(el.dataset.mode));
+    document.querySelectorAll('[data-theme-toggle]').forEach(button => {
+      button.addEventListener('click', () => setMode(mode === 'dark' ? 'light' : 'dark'));
+    });
     sync();
-    // renderSettings may populate the old server setting after the first paint.
-    // An explicit browser choice wins until the user saves the form.
-    document.addEventListener('up-state-rendered', sync);
   });
   window.addEventListener('storage', event => {
-    if (event.key?.startsWith('up-')) {
-      modes = readModes(); color = valid(get('up-color-theme')) ? get('up-color-theme') : color;
-      theme = modes[color] || get('up-theme') || theme; sync();
-    }
+    if (event.key !== preferenceKey && event.key !== null) return;
+    mode = preferredMode();
+    sync();
   });
-}());
+})();

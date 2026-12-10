@@ -1,44 +1,78 @@
 <!doctype html>
-<html lang="zh-CN" data-default-language="zh-CN" data-i18n-page data-theme="light" data-color-theme="t0">
+<html lang="zh-CN" data-default-language="zh-CN" data-i18n-page data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>UnifiedProxy</title>
   <link rel="icon" type="image/svg+xml" href="media/unifiedproxy.svg">
+  <link rel="stylesheet" href="static/fonts.css">
   <link rel="stylesheet" href="static/themes.css">
   <link rel="stylesheet" href="static/panel.css">
   <link rel="stylesheet" href="static/components.css">
-  <link rel="stylesheet" href="static/workspace.css">
-  <link rel="stylesheet" href="static/polish.css">
   <link rel="stylesheet" href="static/fleet.css">
-  <link rel="stylesheet" href="static/server-workspace.css">
+  <link rel="stylesheet" href="static/mihomo-settings.css">
+  <link rel="stylesheet" href="static/sub-templates.css">
+  <link rel="stylesheet" href="static/layout.css">
   <script src="static/runtime.js"></script>
   <script src="static/appearance.js"></script>
 </head>
 <body class="fleet-portal">
   <script src="static/icons.js"></script>
   <script src="static/i18n.js"></script>
-  <header class="fleet-portal-header">
-    <a class="fleet-brand" href="./"><img src="media/unifiedproxy.svg" alt="" width="32" height="32"><strong>UnifiedProxy</strong><span id="crumb">舰队管理</span></a>
-    <div class="fleet-portal-actions">
-      <label data-appearance-slot></label>
-      <button class="outline-btn" id="portal-mode" type="button" data-i18n="nav.theme">主题</button>
-      <a class="outline-btn" href="host/#settings" id="host-settings">主机设置</a>
-      <button class="outline-btn" type="button" id="portal-logout" data-i18n="nav.logOut">退出登录</button>
-    </div>
-  </header>
-  <main class="fleet-portal-main">
-    <section class="view active" id="view-fleet"><h1>舰队管理</h1><p class="fleet-load-status" role="status">正在连接舰队服务…</p></section>
-  </main>
+  <div class="app-shell app">
+    <aside class="shell-rail sidebar" id="sidebar">
+      <div class="rail-brand">
+        <svg class="up-brand" viewBox="0 0 48 48" width="30" height="30" aria-hidden="true"><rect width="48" height="48" rx="12.8"/><use href="media/unifiedproxy.svg#up-mark"/></svg>
+        <strong>UnifiedProxy</strong>
+        <button type="button" class="rail-collapse" id="sider-trigger" aria-expanded="true" data-i18n-title="shell.collapse" title="折叠菜单"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-left" id="sider-trigger-use"></use></svg></button>
+      </div>
+      <nav class="rail-nav" id="nav" data-i18n-aria="shell.nav" aria-label="工作区导航">
+        <button type="button" id="fleet-nav" data-view="fleet" class="active" aria-current="page" data-i18n-title="nav.fleetNodes" title="舰队节点"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-multi-control"></use></svg><span data-i18n="nav.fleetNodes">舰队节点</span></button>
+        <button type="button" data-view="tasks" data-i18n-title="nav.fleetTasks" title="批量任务"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-bars"></use></svg><span data-i18n="nav.fleetTasks">批量任务</span></button>
+        <button type="button" data-view="certificates" data-i18n-title="nav.fleetCerts" title="中央证书"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-safety"></use></svg><span data-i18n="nav.fleetCerts">中央证书</span></button>
+        <button type="button" data-view="subscriptions" data-i18n-title="nav.aggregatedSubscriptions" title="聚合订阅"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-file-text"></use></svg><span data-i18n="nav.aggregatedSubscriptions">聚合订阅</span></button>
+        <button type="button" data-view="host" data-i18n-title="shell.host" title="主机与全局默认"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-setting"></use></svg><span data-i18n="shell.host">主机与全局默认</span></button>
+      </nav>
+      <section class="server-shortcuts" id="server-shortcuts" hidden>
+        <header class="server-shortcuts-head"><span data-i18n="nav.servers">服务器</span><span class="server-shortcuts-count" id="server-shortcuts-count">0</span><button type="button" class="server-shortcuts-add" id="server-shortcuts-add" data-i18n-title="hub.addNode" title="接入新节点" data-i18n-aria="hub.addNode" aria-label="接入新节点">+</button></header>
+        <div class="server-shortcuts-list" id="server-shortcuts-list"></div>
+      </section>
+      <footer class="rail-footer">
+        <button type="button" class="rail-item" id="command-open" aria-haspopup="dialog"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-search"></use></svg><span data-i18n="shell.command">命令面板</span><kbd>Ctrl K</kbd></button>
+        <label class="rail-language rail-item"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-cloud"></use></svg><span class="visually-hidden" data-i18n="settings.language">语言</span><select id="rail-language" data-no-swift-picker aria-label="Language"><option value="zh-CN">🇨🇳 简体中文</option><option value="zh-TW">🇹🇼 繁體中文</option><option value="en">🇺🇸 English</option><option value="ja">🇯🇵 日本語</option><option value="ru">🇷🇺 Русский</option><option value="fa">🇮🇷 فارسی</option><option value="vi">🇻🇳 Tiếng Việt</option><option value="es">🇪🇸 Español</option><option value="tr">🇹🇷 Türkçe</option><option value="uk">🇺🇦 Українська</option><option value="pt-BR">🇧🇷 Português</option></select></label>
+        <div class="rail-footer-actions">
+          <button type="button" class="rail-item" id="theme-toggle" data-theme-toggle data-i18n-title="nav.theme" title="主题"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-bulb"></use></svg><span data-i18n="nav.theme">主题</span></button>
+          <button type="button" class="rail-item" id="sidebar-logout" data-i18n-title="nav.logOut" title="退出登录"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-logout"></use></svg><span data-i18n="nav.logOut">退出登录</span></button>
+        </div>
+      </footer>
+    </aside>
+    <div class="drawer-mask" id="drawer-mask" hidden></div>
+    <main class="workspace-canvas content">
+      <header class="canvas-header">
+        <div class="canvas-heading">
+          <button class="icon-btn drawer-handle" id="drawer-handle" type="button" aria-expanded="false" aria-controls="sidebar" data-i18n-title="shell.menu" title="菜单"><svg class="sf-symbol" aria-hidden="true"><use href="#sf-menu-fold" id="drawer-handle-use"></use></svg></button>
+          <h1 id="crumb">集群与互联</h1>
+          <span class="canvas-status" id="canvas-status" role="status" hidden></span>
+          <div class="canvas-actions" id="canvas-actions"></div>
+        </div>
+        <div class="canvas-tabs" id="canvas-tabs" hidden></div>
+      </header>
+      <div class="canvas-body main">
+        <section class="view active" id="view-fleet"><p class="fleet-load-status" role="status" data-i18n="shell.loading">正在连接舰队服务…</p></section>
+      </div>
+    </main>
+  </div>
+  <div id="control-template-store" hidden><div id="subtpl-root" class="mihomo-settings-page subtpl-page"></div></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script>
     function panelBase(){return location.pathname.replace(/[^/]*$/,'');}
     function panelURL(path){return panelBase()+String(path||'').replace(/^\/+/,'');}
-    document.querySelector('#portal-mode').onclick=()=>UPTheme.setMode(UPTheme.mode==='dark'?'light':'dark');
-    document.querySelector('#portal-logout').onclick=async()=>{await fetch(panelURL('api/auth/logout'),{method:'POST'});location.href=panelURL('login');};
-    UPTheme.sync();
   </script>
   <script src="static/dialog.js"></script>
+  <script src="static/drawers.js"></script>
+  <script src="static/sub-templates.js"></script>
   <script src="static/fleet-workspace.js"></script>
+  <script src="static/layout.js"></script>
   <script src="static/fleet.js"></script>
 </body>
 </html>

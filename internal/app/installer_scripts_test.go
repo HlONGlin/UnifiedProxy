@@ -34,6 +34,16 @@ func TestInstallerTLSVariablesAreInitializedBeforeUse(t *testing.T) {
 	}
 }
 
+func TestInstallerToleratesAlpineHostnameExitStatus(t *testing.T) {
+	installer, err := os.ReadFile("install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(installer), `hostname -I 2>/dev/null || true`) {
+		t.Fatal("install.sh must not abort after a successful OpenRC install when Alpine hostname -I returns non-zero")
+	}
+}
+
 func TestStandardPanelServicesStartInFleetControlMode(t *testing.T) {
 	for _, name := range []string{"deploy/unifiedproxy.service", "deploy/unifiedproxy.openrc", "docker/entrypoint.sh"} {
 		data, err := os.ReadFile(name)

@@ -98,17 +98,22 @@ func (a *App) withFleetTransport(next http.Handler) http.Handler {
 	})
 }
 
+const managedNodeReadOnly = "managed node is read-only; use agent break-glass for emergency takeover"
+
+func (a *App) attachedWithoutBreakGlass() bool {
+	_, attached := os.Stat(filepath.Join(a.manager.dataDir, "agent.json"))
+	_, glass := os.Stat(filepath.Join(a.manager.dataDir, "break-glass"))
+	return attached == nil && glass != nil
+}
+
 func (a *App) withFleetPanel(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.nodeRuntime != nil && strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/fleet") {
-			_, attached := os.Stat(filepath.Join(a.manager.dataDir, "agent.json"))
-			_, glass := os.Stat(filepath.Join(a.manager.dataDir, "break-glass"))
-			if attached == nil && glass != nil && r.Method != "GET" && r.Method != "HEAD" && !strings.HasPrefix(r.URL.Path, "/api/auth/") {
-				a.nodeRuntime.mu.Lock()
-				defer a.nodeRuntime.mu.Unlock()
-			}
-			if attached == nil && glass != nil && r.Method != "GET" && r.Method != "HEAD" && !strings.HasPrefix(r.URL.Path, "/api/auth/") && !a.localUnmanagedMutation(r) {
-				writeJSON(w, 409, apiResponse{Message: "managed node is read-only; use agent break-glass for emergency takeover"})
+		if a.nodeRuntime != nil && strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/fleet") && r.URL.Path != "/api/config-draft" &&
+			r.Method != http.MethodGet && r.Method != http.MethodHead && !strings.HasPrefix(r.URL.Path, "/api/auth/") && a.attachedWithoutBreakGlass() {
+			a.nodeRuntime.mu.Lock()
+			defer a.nodeRuntime.mu.Unlock()
+			if !a.localUnmanagedMutation(r) {
+				writeJSON(w, http.StatusConflict, apiResponse{Message: managedNodeReadOnly})
 				return
 			}
 		}
@@ -123,7 +128,7 @@ func (a *App) withFleetPanel(next http.Handler) http.Handler {
 					return
 				}
 			}
-			if r.Method != "GET" && (r.URL.Path == "/api/inbounds" || r.URL.Path == "/api/clients" || strings.HasPrefix(r.URL.Path, "/api/core/") || r.URL.Path == "/api/geofiles/update") {
+			if r.Method != "GET" && (r.URL.Path == "/api/inbounds" || r.URL.Path == "/api/clients" || r.URL.Path == "/api/config-draft" || strings.HasPrefix(r.URL.Path, "/api/core/") || r.URL.Path == "/api/geofiles/update") {
 				writeJSON(w, 409, apiResponse{Message: "select a fleet node before changing runtime objects"})
 				return
 			}
@@ -134,9 +139,11 @@ func (a *App) withFleetPanel(next http.Handler) http.Handler {
 
 func (a *App) remoteRoute(path string) bool {
 	switch path {
+	case "/api/config-draft":
+		return true
 	case "/api/state", "/api/config", "/api/backup", "/api/logs/download", "/api/subscriptions/token", "/api/inbounds", "/api/inbounds/import", "/api/clients", "/api/raw-config", "/api/config/download", "/api/traffic/reset", "/api/mihomo/settings", "/api/mihomo/outbound/parse", "/api/mihomo/warp", "/api/mihomo/vpngate", "/api/core/test", "/api/core/install", "/api/geofiles/update", "/api/core/logs", "/api/import/xray":
 		return true
-	case "/api/tools/uuid", "/api/tools/inbound-port", "/api/tools/subscription-path", "/api/tools/reality-keypair", "/api/tools/vless-encryption", "/api/tools/ech-keypair":
+	case "/api/tools/uuid", "/api/tools/inbound-port", "/api/tools/inbound-yaml", "/api/tools/subscription-path", "/api/tools/reality-keypair", "/api/tools/vless-encryption", "/api/tools/ech-keypair":
 		return true
 	case "/api/core/start", "/api/core/stop", "/api/core/restart", "/api/core/connections":
 		return true
@@ -198,6 +205,16 @@ func (f *fleetConsole) publish(id string, app *App, sidecars []fleet.Sidecar) (*
 	m.mu.Lock()
 	state := copyState(m.state)
 	m.mu.Unlock()
+	desired, err := f.prepareDesired(id, state, sidecars)
+	if err != nil {
+		return nil, err
+	}
+	return f.store.SetDesired(id, desired)
+}
+
+func (f *fleetConsole) prepareDesired(id string, state State, sidecars []fleet.Sidecar) (fleet.DesiredState, error) {
+	state = copyState(state)
+	var desired fleet.DesiredState
 	state.Settings.Username = ""
 	state.Settings.Password = ""
 	state.Settings.CorePath = ""
@@ -230,7 +247,7 @@ func (f *fleetConsole) publish(id string, app *App, sidecars []fleet.Sidecar) (*
 			continue
 		}
 		if _, local, err := nodeCertificateReferenceName(*in); err != nil {
-			return nil, fmt.Errorf("invalid node-local certificate for %s: %w", in.Name, err)
+			return desired, fmt.Errorf("invalid node-local certificate for %s: %w", in.Name, err)
 		} else if local {
 			in.CertificateMode = "file"
 			continue
@@ -240,19 +257,19 @@ func (f *fleetConsole) publish(id string, app *App, sidecars []fleet.Sidecar) (*
 			var err error
 			cert, err = os.ReadFile(in.Certificate)
 			if err != nil {
-				return nil, fmt.Errorf("read certificate for %s: %w", in.Name, err)
+				return desired, fmt.Errorf("read certificate for %s: %w", in.Name, err)
 			}
 		}
 		if !strings.Contains(in.PrivateKey, "-----BEGIN") {
 			var err error
 			key, err = os.ReadFile(in.PrivateKey)
 			if err != nil {
-				return nil, fmt.Errorf("read private key for %s: %w", in.Name, err)
+				return desired, fmt.Errorf("read private key for %s: %w", in.Name, err)
 			}
 		}
 		name := "inbound-" + in.ID
 		if !fleet.SafeName(name) {
-			return nil, errors.New("invalid inbound ID for certificate")
+			return desired, errors.New("invalid inbound ID for certificate")
 		}
 		certificates = append(certificates, fleet.Certificate{Name: name, Certificate: string(cert), PrivateKey: string(key)})
 		in.Certificate = "__FLEET_CERT_DIR__/" + name + ".crt"
@@ -266,9 +283,13 @@ func (f *fleetConsole) publish(id string, app *App, sidecars []fleet.Sidecar) (*
 	}
 	plans, err := loadSubscriptionPlans(f.dataDir)
 	if err != nil {
-		return nil, err
+		return desired, err
 	}
-	return f.publishWithSubscriptionPlans(id, state, certificates, sidecars, plans, time.Now())
+	clearSubscriptionPolicy(&state)
+	if err := applySubscriptionPolicy(id, &state, plans, time.Now()); err != nil {
+		return desired, err
+	}
+	return prepareFleetState(state, certificates, sidecars)
 }
 
 type captureResponse struct {
@@ -297,6 +318,10 @@ func (a *App) handleRemotePanel(w http.ResponseWriter, r *http.Request, id strin
 	editor, err := f.editor(id)
 	if err != nil {
 		writeJSON(w, 404, apiResponse{Message: err.Error()})
+		return
+	}
+	if r.URL.Path == "/api/config-draft" {
+		a.handleRemoteConfigDraft(w, r, id, editor.manager)
 		return
 	}
 	if r.URL.Path == "/api/core/install" || r.URL.Path == "/api/geofiles/update" || r.URL.Path == "/api/core/test" || r.URL.Path == "/api/core/start" || r.URL.Path == "/api/core/stop" || r.URL.Path == "/api/core/restart" || r.URL.Path == "/api/core/connections" || r.URL.Path == "/api/traffic/reset" || r.URL.Path == "/api/mihomo/vpngate/install" || r.URL.Path == "/api/mihomo/vpngate/reconnect" {
@@ -362,6 +387,7 @@ func (a *App) handleRemotePanel(w http.ResponseWriter, r *http.Request, id strin
 		m := editor.manager
 		m.mu.Lock()
 		state := copyState(m.state)
+		draftRevision := configDraftRevision(state)
 		m.mu.Unlock()
 		state.Settings = state.Settings.maskSecrets()
 		a.fleetSubscriptionView(&state)
@@ -411,6 +437,7 @@ func (a *App) handleRemotePanel(w http.ResponseWriter, r *http.Request, id strin
 		details["nodeName"] = n.Name
 		details["nodeAddress"] = n.EffectiveAddress()
 		details["online"] = n.Online(time.Now())
+		details["draftRevision"] = draftRevision
 		writeJSON(w, 200, apiResponse{OK: true, Data: details})
 		return
 	}
@@ -433,6 +460,7 @@ func (a *App) handleRemotePanel(w http.ResponseWriter, r *http.Request, id strin
 		"/api/mihomo/settings": editor.handleMihomoSettings, "/api/mihomo/outbound/parse": editor.handleMihomoOutboundYAML,
 		"/api/core/logs": editor.handleCoreLogs, "/api/import/xray": editor.handleXrayImport,
 		"/api/tools/uuid": editor.handleNewUUID, "/api/tools/inbound-port": editor.handleAvailableInboundPort,
+		"/api/tools/inbound-yaml":      editor.handleInboundImport,
 		"/api/tools/subscription-path": editor.handleNewSubscriptionPath,
 		"/api/tools/reality-keypair":   editor.handleRealityKeyPair, "/api/tools/vless-encryption": editor.handleVLESSEncryption,
 		"/api/tools/ech-keypair": editor.handleECHKeyPair,
@@ -519,7 +547,7 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 		nodes := f.store.Nodes()
 		views := []map[string]any{}
 		for _, n := range nodes {
-			views = append(views, map[string]any{"id": n.ID, "name": n.Name, "address": n.EffectiveAddress(), "configuredAddress": n.Address, "seenIP": n.SeenIP, "addressSource": n.AddressSource(), "revoked": n.Revoked, "online": n.Online(time.Now()), "lastSeen": n.LastSeen, "status": n.Status, "needsUpgrade": n.NeedsUpgrade, "desiredRevision": func() uint64 {
+			views = append(views, map[string]any{"id": n.ID, "name": n.Name, "address": n.EffectiveAddress(), "configuredAddress": n.Address, "seenIP": n.SeenIP, "addressSource": n.AddressSource(), "revoked": n.Revoked, "online": n.Online(time.Now()), "lastSeen": n.LastSeen, "latencyMs": n.LatencyMS, "status": n.Status, "needsUpgrade": n.NeedsUpgrade, "desiredRevision": func() uint64 {
 				if n.Desired != nil {
 					return n.Desired.Revision
 				}

@@ -129,7 +129,7 @@
   button.onclick = () => {
     if (!modal) render();
     if (!busy) reset();
-    modal.classList.add('open');
+    openModal(modal.id);
   };
   window.addEventListener('up-langchange', () => { if (modal && window.upApply) window.upApply(modal); });
 })();

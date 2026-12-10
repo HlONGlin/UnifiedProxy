@@ -333,7 +333,7 @@ func warpOutbound(account *WarpAccount) (MihomoOutbound, error) {
 	if v4 == "" && v6 == "" {
 		return MihomoOutbound{}, fmt.Errorf("Cloudflare 尚未返回隧道 IP 地址")
 	}
-	native := map[string]any{"name": warpOutboundName, "type": "wireguard", "server": host, "port": port, "private-key": account.PrivateKey, "public-key": peer.PublicKey, "reserved": []int{int(reserved[0]), int(reserved[1]), int(reserved[2])}, "mtu": 1420, "udp": true}
+	native := map[string]any{"name": warpOutboundName, "type": "wireguard", "server": host, "port": port, "private-key": account.PrivateKey, "public-key": peer.PublicKey, "reserved": []int{int(reserved[0]), int(reserved[1]), int(reserved[2])}, "mtu": 1280, "udp": true}
 	if v4 != "" {
 		native["ip"] = v4
 	}

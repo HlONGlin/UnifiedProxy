@@ -179,7 +179,7 @@ func TestWarpWireGuardConfigAndRouting(t *testing.T) {
 	if err = yaml.Unmarshal(data, &node); err != nil {
 		t.Fatal(err)
 	}
-	if node["type"] != "wireguard" || node["ip"] != "172.16.0.2" || node["port"] != 2408 || node["mtu"] != 1420 || len(node["reserved"].([]any)) != 3 {
+	if node["type"] != "wireguard" || node["ip"] != "172.16.0.2" || node["port"] != 2408 || node["mtu"] != 1280 || len(node["reserved"].([]any)) != 3 {
 		t.Fatalf("incorrect WireGuard YAML: %s", data)
 	}
 	if node["reserved"].([]any)[2] != 3 {

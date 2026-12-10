@@ -82,6 +82,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context, interval time.Duration) {
 	client := &Client{HTTP: a.Client.HTTP}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var latencyMS int64
 	for ctx.Err() == nil {
 		cfg, err := LoadConfig(a.Dir)
 		if err != nil {
@@ -93,7 +94,12 @@ func (a *Agent) heartbeatLoop(ctx context.Context, interval time.Duration) {
 		client.Config = cfg
 		reportCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		var out map[string]bool
-		err = client.request(reportCtx, "/fleet/v1/heartbeat", cfg.NodeID, fleet.Heartbeat{PublicIP: a.address()}, &out)
+		started := time.Now()
+		err = client.request(reportCtx, "/fleet/v1/heartbeat", cfg.NodeID, fleet.Heartbeat{PublicIP: a.address(), LatencyMS: latencyMS}, &out)
+		latencyMS = 0
+		if err == nil {
+			latencyMS = max(1, time.Since(started).Milliseconds())
+		}
 		cancel()
 		if errors.Is(err, ErrAccessRevoked) {
 			a.wipeRevokedAccess()

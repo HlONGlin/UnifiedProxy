@@ -56,6 +56,13 @@ func validateClientSchedule(client Client) error {
 // schedule set today does not clear traffic at once because the client is old.
 func carryClientSchedule(stored Client, incoming *Client, now time.Time) {
 	incoming.RenewCount = stored.RenewCount
+	if incoming.ExpireAfterDays > 0 && incoming.ExpiryTime == 0 {
+		if incoming.ExpireAfterDays == stored.ExpireAfterDays && stored.ExpiryTime != 0 {
+			incoming.ExpiryTime = stored.ExpiryTime
+		} else if first, err := time.Parse(time.RFC3339, stored.FirstOnline); err == nil {
+			incoming.ExpiryTime = first.AddDate(0, 0, incoming.ExpireAfterDays).UnixMilli()
+		}
+	}
 	if stored.TrafficReset == incoming.TrafficReset && stored.TrafficResetDay == incoming.TrafficResetDay {
 		incoming.LastTrafficReset = stored.LastTrafficReset
 	} else {

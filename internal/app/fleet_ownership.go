@@ -9,7 +9,7 @@ import (
 
 func (a *App) localUnmanagedMutation(r *http.Request) bool {
 	n := a.nodeRuntime
-	if n == nil {
+	if n == nil || r.URL.Path == "/api/tools/inbound-yaml" {
 		return true
 	}
 	if r.URL.Path != "/api/inbounds" && r.URL.Path != "/api/clients" {
@@ -50,6 +50,31 @@ func (a *App) localUnmanagedMutation(r *http.Request) bool {
 	}
 	for _, in := range managed.Inbounds {
 		if in.ID == id {
+			return false
+		}
+	}
+	a.manager.mu.Lock()
+	applying := a.manager.fleetApplying
+	a.manager.mu.Unlock()
+	return !applying
+}
+
+func (a *App) localUnmanagedDraft(input configDraft) bool {
+	var managed State
+	applied := a.nodeRuntime.applied
+	if applied == nil || input.Mihomo != nil || json.Unmarshal(applied.Model, &managed) != nil {
+		return false
+	}
+	managedIDs := make(map[string]bool, len(managed.Inbounds))
+	for _, inbound := range managed.Inbounds {
+		managedIDs[inbound.ID] = true
+	}
+	for _, change := range input.Changes {
+		id := change.InboundID
+		if change.Kind == "inbound" && change.Inbound != nil {
+			id = change.Inbound.ID
+		}
+		if id == "" || managedIDs[id] {
 			return false
 		}
 	}

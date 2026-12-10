@@ -1,7 +1,7 @@
 /* 面板自己的确认框和输入框，替代浏览器自带的 confirm / prompt 对话框
  *
  * 浏览器的对话框是系统样式（Chrome 里是一个黑色小窗），不跟随面板主题和语言，
- * 还会挡住整个页面的脚本。这里用和面板其他弹窗一样的 Liquid Glass 窗口：
+ * 还会挡住整个页面的脚本。这里使用面板主题的非阻塞确认框：
  *
  *   if (!await upConfirm(upT('msg.confirmDeleteClient'), {danger: true})) return;
  *   const name = await upPrompt(upT('subtpl.renamePrompt'), currentName);  // 取消时为 null

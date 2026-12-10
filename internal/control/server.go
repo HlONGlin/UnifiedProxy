@@ -77,7 +77,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "heartbeat":
 		var heartbeat fleet.Heartbeat
 		if err = json.Unmarshal(e.Payload, &heartbeat); err == nil {
-			err = s.Store.Heartbeat(n.ID, observedPublicIP(heartbeat.PublicIP, r.RemoteAddr), n.PublicKey)
+			err = s.Store.Heartbeat(n.ID, observedPublicIP(heartbeat.PublicIP, r.RemoteAddr), n.PublicKey, heartbeat.LatencyMS)
 		}
 		if err != nil {
 			jsonResponse(w, 400, map[string]string{"error": err.Error()})
