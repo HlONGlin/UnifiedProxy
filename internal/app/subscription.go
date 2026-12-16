@@ -49,6 +49,29 @@ type subscriptionPageData struct {
 	LastOnline      string
 	Expiry          string
 	Nodes           []subscriptionNode
+	Remaining       string
+
+	IsPlan             bool
+	PlanBaseURL        string
+	PageTitle          string
+	CustomerName       string
+	Announcement       string
+	CustomFooter       string
+	SpeedLimitText     string
+	NextResetAt        int64
+	ShowNodes          bool
+	ShowUsageChart     bool
+	ShowSpeedLimit     bool
+	ShowResetCountdown bool
+	ShowPayment        bool
+	ShowClientGuides   bool
+	ShowSupport        bool
+	Support            subscriptionPlanSupport
+	PortalPayloadJSON  string
+}
+
+func (data subscriptionPageData) PortalPayload() template.JS {
+	return template.JS(data.PortalPayloadJSON)
 }
 
 type subscriptionSnapshot struct {
@@ -70,6 +93,33 @@ type subscriptionPlanSummary struct {
 	Up, Down, Legacy, Total uint64
 	Expiry                  int64
 	Status                  string
+	PlanBaseURL             string
+	PageTitle               string
+	CustomerName            string
+	Announcement            string
+	CustomFooter            string
+	SpeedLimitText          string
+	NextResetAt             int64
+	DailyUsage              []subscriptionPlanDailyUsage
+	Messages                []subscriptionPlanMessage
+	Support                 subscriptionPlanSupport
+	PaymentEnabled          bool
+	ShowNodes               bool
+	ShowUsageChart          bool
+	ShowSpeedLimit          bool
+	ShowResetCountdown      bool
+	ShowPayment             bool
+	ShowClientGuides        bool
+}
+
+type subscriptionPortalPayload struct {
+	PlanBasePath   string                       `json:"planBasePath"`
+	DailyUsage     []subscriptionPlanDailyUsage `json:"dailyUsage"`
+	Support        *subscriptionPlanSupport     `json:"support,omitempty"`
+	Messages       []subscriptionPlanMessage    `json:"messages"`
+	PaymentEnabled bool                         `json:"paymentEnabled"`
+	NextResetAt    int64                        `json:"nextResetAt"`
+	SpeedLimitText string                       `json:"speedLimitText"`
 }
 
 type subscriptionClient struct {
@@ -498,7 +548,7 @@ func (a *App) subscriptionSnapshot(path string) (subscriptionSnapshot, subscript
 var subscriptionFontName = regexp.MustCompile(`^[a-z0-9-]+\.woff2$`)
 
 func (a *App) handleSubscriptionRequest(w http.ResponseWriter, r *http.Request) bool {
-	if strings.HasPrefix(r.URL.Path, subscriptionPlanPrefix) {
+	if strings.HasPrefix(r.URL.Path, subscriptionPortalPrefix) || strings.HasPrefix(r.URL.Path, subscriptionPlanPrefix) {
 		a.handleSubscriptionPlanPublic(w, r)
 		return true
 	}
@@ -706,6 +756,7 @@ func renderSubscriptionPageAt(w http.ResponseWriter, r *http.Request, snapshot s
 		DefaultLanguage: settingsLanguage(snapshot.Settings),
 		Status:          status, Downloaded: formatSubscriptionBytes(down), Uploaded: formatSubscriptionBytes(up),
 		Usage: formatSubscriptionBytes(up + down + legacy), Total: "∞", LastOnline: lastOnline, Expiry: "No expiry", Nodes: nodes, LegacyCombined: formatSubscriptionBytes(legacy),
+		ShowNodes: true, PageTitle: "Subscription info", PortalPayloadJSON: "{}",
 	}
 	if !data.ClashEnabled {
 		data.ClashURL = ""
@@ -713,12 +764,63 @@ func renderSubscriptionPageAt(w http.ResponseWriter, r *http.Request, snapshot s
 	if total > 0 {
 		data.QuotaLimited = true
 		data.QuotaPercent = min(100, 100*(float64(up)+float64(down)+float64(legacy))/float64(total))
+		used := up + down + legacy
+		if used >= total {
+			data.Remaining = formatSubscriptionBytes(0)
+		} else {
+			data.Remaining = formatSubscriptionBytes(total - used)
+		}
 	}
 	if total > 0 {
 		data.Total = formatSubscriptionBytes(total)
 	}
 	if expiry > 0 {
 		data.Expiry = time.UnixMilli(expiry).Format("1/2/2006, 3:04:05 PM")
+	}
+	if plan := snapshot.Plan; plan != nil {
+		data.IsPlan = true
+		data.PlanBaseURL = plan.PlanBaseURL
+		if data.PlanBaseURL == "" {
+			data.PlanBaseURL = subscriptionPortalPrefix + snapshot.Token
+		}
+		data.PageTitle = plan.PageTitle
+		data.CustomerName = plan.CustomerName
+		data.Announcement = plan.Announcement
+		data.CustomFooter = plan.CustomFooter
+		data.SpeedLimitText = plan.SpeedLimitText
+		data.NextResetAt = plan.NextResetAt
+		data.ShowNodes = plan.ShowNodes
+		data.ShowUsageChart = plan.ShowUsageChart
+		data.ShowSpeedLimit = plan.ShowSpeedLimit
+		data.ShowResetCountdown = plan.ShowResetCountdown
+		data.ShowPayment = plan.ShowPayment
+		data.ShowClientGuides = plan.ShowClientGuides
+		data.Support = plan.Support
+		data.ShowSupport = plan.Support.Mode != "disabled" && configuredSubscriptionPlanSupport(plan.Support)
+
+		var payloadSupport *subscriptionPlanSupport
+		if plan.Support.Mode != "disabled" {
+			supportCopy := plan.Support
+			payloadSupport = &supportCopy
+		}
+		dailyUsage := append([]subscriptionPlanDailyUsage{}, plan.DailyUsage...)
+		messages := append([]subscriptionPlanMessage{}, plan.Messages...)
+		if len(messages) > subscriptionPlanMaxMessages {
+			messages = append([]subscriptionPlanMessage{}, messages[len(messages)-subscriptionPlanMaxMessages:]...)
+		}
+		payload, err := json.Marshal(subscriptionPortalPayload{
+			PlanBasePath:   data.PlanBaseURL,
+			DailyUsage:     dailyUsage,
+			Support:        payloadSupport,
+			Messages:       messages,
+			PaymentEnabled: plan.PaymentEnabled,
+			NextResetAt:    plan.NextResetAt,
+			SpeedLimitText: plan.SpeedLimitText,
+		})
+		if err != nil {
+			return err
+		}
+		data.PortalPayloadJSON = string(payload)
 	}
 	page, err := template.ParseFS(webFS, "web/subscription.html")
 	if err != nil {

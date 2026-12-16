@@ -1,7 +1,7 @@
 /* UnifiedProxy fleet workspace. Node policies continue to use the native editors. */
 'use strict';
 window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, t, copyText, root = document.querySelector('#view-fleet'), controlBase = panelBase(), host = false}) {
-  const ui = {tab:host?'backup':'nodes', query:'', filter:'all', selected:new Set(), enrollment:new Map(), modelID:''};
+  const ui = {tab:host?'backup':'nodes', query:'', filter:'all', selected:new Set(), enrollment:new Map(), modelID:'', plansTab:'plans'};
   let fleet, dialog, notice = null;
   const tr = (zh,en) => (window.upGetLang?.() || 'zh-CN').startsWith('zh') ? zh : en;
   function el(tag,text,parent,props={}) {
@@ -369,15 +369,147 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     const pad=value=>String(value).padStart(2,'0');
     return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
+  function safeImageDataURL(value){
+    if(typeof value!=='string'||!value||value.length>350000)return false;
+    if(!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\r\n]+$/.test(value))return false;
+    try{atob(value.slice(value.indexOf(',')+1).replace(/\s+/g,''));return true;}catch{return false;}
+  }
+  function readImageDataURL(file){
+    return new Promise((resolve,reject)=>{
+      if(!file||!['image/png','image/jpeg','image/webp'].includes(file.type)){
+        reject(new Error(tr('仅支持 PNG、JPEG 或 WebP 图片。','Only PNG, JPEG, or WebP images are supported.')));return;
+      }
+      const reader=new FileReader();
+      reader.onerror=()=>reject(new Error(tr('读取图片失败。','Could not read the image.')));
+      reader.onload=()=>{
+        const data=String(reader.result||'');
+        if(!safeImageDataURL(data)){
+          reject(new Error(tr('图片格式无效，或 data URL 超过 350000 字节。','The image is invalid or its data URL exceeds 350000 bytes.')));return;
+        }
+        resolve(data);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  function imageUploadField(parent,label,value,onChange,hint){
+    const wrap=el('div',undefined,parent,{className:'fleet-image-field'});
+    const file=field(wrap,label,'','file',hint);
+    file.accept='image/png,image/jpeg,image/webp';
+    const previewRow=el('div',undefined,wrap,{className:'fleet-image-preview-row'});
+    const preview=el('img',undefined,previewRow,{className:'fleet-image-preview',alt:''});
+    const remove=el('button',tr('移除图片','Remove image'),previewRow,{type:'button',className:'outline-btn'});
+    let current=typeof value==='string'?value:'';
+    const paint=()=>{
+      const valid=safeImageDataURL(current);
+      if(valid&&!preview.isConnected)previewRow.prepend(preview);
+      preview.hidden=!valid;remove.hidden=!valid;
+      if(valid)preview.src=current;else preview.removeAttribute('src');
+    };
+    if(!preview.isConnected)previewRow.prepend(preview);
+    paint();
+    file.onchange=async()=>{
+      if(!file.files?.[0])return;
+      try{
+        current=await readImageDataURL(file.files[0]);
+        paint();onChange?.(current);
+      }catch(error){
+        file.value='';output(error.message,true);
+      }
+    };
+    remove.onclick=()=>{current='';file.value='';paint();onChange?.('');};
+    return {get:()=>current,set(next){current=typeof next==='string'?next:'';paint();}};
+  }
+  function qrPreviewField(parent,input){
+    const wrap=el('div',undefined,parent,{className:'fleet-qr-preview'});
+    const canvas=el('canvas',undefined,wrap,{width:160,height:160});
+    const empty=el('span',tr('输入二维码内容后显示预览','Enter QR content to preview'),wrap,{className:'fleet-hint'});
+    const paint=()=>{
+      const value=String(input.value||'').trim();
+      if(!value||typeof QRious!=='function'||value.length>4096){
+        canvas.hidden=true;empty.hidden=false;return;
+      }
+      canvas.hidden=false;empty.hidden=true;
+      const style=getComputedStyle(document.documentElement);
+      new QRious({element:canvas,value,size:160,level:'M',background:style.getPropertyValue('--qr-paper').trim()||'#FFFFFF',foreground:style.getPropertyValue('--qr-ink').trim()||'#000000'});
+    };
+    input.addEventListener('input',paint);paint();
+    return {canvas,paint};
+  }
+  function parseYuanToFen(raw){
+    const text=String(raw??'').trim();
+    const match=/^(0|[1-9]\d*)(?:\.(\d{1,2}))?$/.exec(text);
+    if(!match)return null;
+    const yuan=Number(match[1]);
+    if(!Number.isSafeInteger(yuan)||yuan>100000)return null;
+    const fraction=(match[2]||'').padEnd(2,'0');
+    const fen=yuan*100+Number(fraction);
+    return Number.isSafeInteger(fen)&&fen>=1&&fen<=10000000?fen:null;
+  }
+  function formatFenInput(fen){
+    const value=Number(fen)||0;
+    return `${Math.floor(value/100)}.${String(Math.abs(value%100)).padStart(2,'0')}`;
+  }
+  function formatFenDisplay(fen){
+    const value=Number(fen);
+    if(!Number.isSafeInteger(value))return '—';
+    const absolute=Math.abs(value);
+    return `${value<0?'-':''}¥${Math.floor(absolute/100).toLocaleString('en-US')}.${String(absolute%100).padStart(2,'0')}`;
+  }
+  function planSpeedText(plan){
+    const fallback=Number(plan?.speedLimit)||0;
+    const up=Number(plan?.speedLimitUp??fallback)||0;
+    const down=Number(plan?.speedLimitDown??fallback)||0;
+    if(!up&&!down)return tr('不限','Unlimited');
+    const mode=plan?.speedLimitMode==='per-conn'?tr('单连接','per connection'):tr('总限速','total');
+    if(up&&down)return `↑${up} / ↓${down} Mbps · ${mode}`;
+    return up?`↑${up} Mbps · ${mode}`:`↓${down} Mbps · ${mode}`;
+  }
+  function boolPickValue(value){return value===true?'true':value===false?'false':'';}
+  function pickBool(value){return value==='true'?true:value==='false'?false:undefined;}
+  function safeSupportLink(value){
+    const text=String(value||'').trim();
+    if(!text||text.length>2048||/[\u0000-\u001f\u007f]/.test(text))return false;
+    return /^https?:\/\/[^\s]+$/i.test(text)||/^mailto:[^\s]+$/i.test(text)||/^tg:\/\/[^\s]+$/i.test(text);
+  }
+  function paymentModeText(mode){
+    return ({'redroid-webhook':tr('Redroid Webhook','Redroid Webhook'),'manual-only':tr('仅人工核销','Manual approval only'),'disabled':tr('禁用','Disabled')})[mode]||mode||'—';
+  }
+  function paymentChannelText(channel){
+    return channel==='wechat'?tr('微信','WeChat'):tr('支付宝','Alipay');
+  }
+  function paymentStatusText(status){
+    return ({pending:tr('待支付','Pending'),paid:tr('已支付','Paid'),fulfilled:tr('已履约','Fulfilled'),expired:tr('已过期','Expired'),cancelled:tr('已取消','Cancelled'),manual_review:tr('人工核对','Manual review')})[status]||status||'—';
+  }
+  function paymentActionText(action){
+    return ({reset_traffic:tr('刷新本期已用流量','Refresh current usage'),add_traffic:tr('叠加流量包','Add traffic'),extend_expiry:tr('仅延长到期','Extend expiry'),extend_and_reset:tr('续期并刷新流量','Extend and refresh')})[action]||action||'—';
+  }
   async function loadPlans() {return request('/plans');}
   function renderPlans(content) {
-    const box=block(content,tr('订阅设计','Subscription plans'),tr('组合多台子服务器的节点，共用流量额度和到期时间。流量用完或到期后，子服务器停用方案用户。流量按 Mihomo 活跃连接采样，短连接可能漏计。','Combine nodes from multiple child servers under a shared quota and expiry. Child servers disable plan users when the quota or expiry is reached. Usage is sampled from active Mihomo connections and may miss short transfers.'));
-    const actions=el('div',undefined,box,{className:'fleet-toolbar'});
+    const box=block(content,tr('订阅设计','Subscription plans'),tr('组合多台子服务器的节点，共用流量额度、到期时间与全节点限速。客户门户与客服默认继承全局设置，可按方案覆盖。','Combine nodes from child servers under a shared quota, expiry, and universal rate limiting. Customer portals and support inherit global defaults and can be overridden per plan.'));
+    const tabs=el('div',undefined,box,{className:'fleet-tabs fleet-plan-tabs',role:'tablist','aria-label':tr('订阅设计视图','Subscription design views')});
+    const panel=el('div',undefined,box,{className:'fleet-plan-tab-panel'});
+    const entries=[['plans',tr('订阅方案','Plans')],['defaults',tr('默认门户与客服','Portal & support defaults')],['payments',tr('支付刷新流量','Payment refresh')]];
+    const buttons=new Map();
+    const select=key=>{
+      ui.plansTab=key;
+      for(const [name,control] of buttons){const active=name===key;control.classList.toggle('active',active);if(active)control.setAttribute('aria-current','true');else control.removeAttribute('aria-current');control.setAttribute('aria-selected',String(active));}
+      panel.replaceChildren();
+      if(key==='defaults')renderPlanSettings(panel);
+      else if(key==='payments')renderPaymentCenter(panel);
+      else renderPlanWorkspace(panel);
+    };
+    for(const [key,label] of entries){
+      const control=el('button',label,tabs,{type:'button',role:'tab'});control.dataset.planTab=key;buttons.set(key,control);control.onclick=()=>select(key);
+    }
+    select(buttons.has(ui.plansTab)?ui.plansTab:'plans');
+  }
+  function renderPlanWorkspace(panel) {
+    const actions=el('div',undefined,panel,{className:'fleet-toolbar'});
     button(tr('新建方案','New plan'),actions,()=>editPlan(),true);
     button(tr('刷新','Refresh'),actions,()=>renderPlanCards());
-    el('div',undefined,box,{id:'fleet-plans',className:'fleet-cards'});
+    el('div',undefined,panel,{id:'fleet-plans',className:'fleet-cards'});
     renderPlanCards().catch(error=>output(error.message,true));
-    renderSubscriptions(content);
+    renderSubscriptions(panel);
   }
   async function renderPlanCards(view) {
     const list=root.querySelector('#fleet-plans');if(!list)return;
@@ -388,60 +520,142 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
     if(!plans.length){empty(list,tr('还没有订阅方案','No subscription plans yet'),tr('选择多台子服务器上的节点，生成一条带剩余流量的订阅。','Select nodes from several child servers to create one subscription with remaining traffic.'));return;}
     for(const plan of plans){
       const card=el('article',undefined,list,{className:'fleet-node-card'});
-      const head=el('div',undefined,card,{className:'fleet-node-head'}),title=el('div',undefined,head);
+      const head=el('div',undefined,card,{className:'fleet-node-head'}),title=el('div',undefined,head,{className:'fleet-plan-title'});
       el('h3',plan.name,title,{className:'fleet-node-title'});
       const badge=el('span',planStateText(plan),title,{className:'fleet-node-state'});badge.dataset.state=planState(plan)==='active'?'online':planState(plan)==='expired'?'pending':'revoked';
+      if(plan.customerName)el('p',plan.customerName,title,{className:'fleet-plan-customer'});
+      if(Number(plan.unreadMessages)>0)el('span',tr(`${plan.unreadMessages} 条未读留言`,`${plan.unreadMessages} unread message(s)`),head,{className:'fleet-plan-unread'});
+      if(Array.isArray(plan.tags)&&plan.tags.length){
+        const tags=el('div',undefined,card,{className:'fleet-tag-list'});
+        for(const tag of plan.tags)el('span',tag,tags,{className:'fleet-tag'});
+      }
+      if(plan.customerNote){
+        const note=el('p',undefined,card,{className:'fleet-plan-note'});
+        note.textContent=tr('内部备注：','Internal note: ')+plan.customerNote;
+      }
       const usage=planUsage(plan),facts=el('dl',undefined,card,{className:'fleet-node-facts'});
       const row=(label,value)=>{el('dt',label,facts);el('dd',value,facts);};
+      if(plan.slug)row(tr('短别名','Custom slug'),`${subscriptionPortalPrefix(plan)}${plan.slug}`);
       row(tr('节点','Nodes'),String((plan.members||[]).length));
       row(tr('已用 / 总量','Used / total'),`${bytes(usage.used)} / ${usage.limit?bytes(usage.limit):tr('不限','Unlimited')}`);
       row(tr('剩余流量','Remaining'),usage.limit?bytes(usage.remaining):tr('不限','Unlimited'));
-      row(tr('Hysteria2 每连接出口上限','Hysteria2 egress per connection'),plan.speedLimit?`${plan.speedLimit} Mbps`:'—');
+      row(tr('限速规格','Rate limit'),planSpeedText(plan));
       row(tr('到期','Expiry'),plan.expiryTime?formatTime(plan.expiryTime):tr('不限','Unlimited'));
       row(tr('重置周期','Reset period'),({never:tr('不重置','Never'),hourly:tr('每小时','Hourly'),daily:tr('每天','Daily'),weekly:tr('每周','Weekly'),monthly:tr('每月','Monthly')})[plan.resetPeriod]||plan.resetPeriod||tr('不重置','Never'));
+      row(tr('下次自动重置','Next automatic reset'),plan.nextResetAt?formatTime(plan.nextResetAt):'—');
+      row(tr('拉取次数 / 最近拉取','Pull count / last pull'),plan.lastPullAt?`${plan.pullCount||0} · ${formatTime(plan.lastPullAt)}`:String(plan.pullCount||0));
       if(plan.pendingNodes)row(tr('等待同步','Awaiting sync'),String(plan.pendingNodes));
       const urls=el('div',undefined,card,{className:'fleet-plan-links'});
-      const page=field(urls,tr('订阅页面','Subscription page'),plan.pageURL);page.readOnly=true;
-      const clash=field(urls,tr('Clash 订阅','Clash subscription'),plan.clashURL);clash.readOnly=true;
+      const portalUrl=plan.portalURL||plan.pageURL||'',portalClashUrl=plan.portalClashURL||plan.clashURL||'';
+      const page=field(urls,tr('客户门户','Customer portal'),portalUrl);page.readOnly=true;
+      const clash=field(urls,tr('客户门户 Clash','Portal Clash'),portalClashUrl);clash.readOnly=true;
       const buttons=el('div',undefined,card,{className:'fleet-card-actions fleet-plan-actions'});
-      button(tr('复制 Clash','Copy Clash'),buttons,async()=>{await copyText(plan.clashURL);output(tr('Clash 订阅已复制','Clash subscription copied'));});
-      button(upT('hub.preview'),buttons,()=>addSubscriptionFrame(modal(upT('hub.preview')),plan.pageURL));
+      button(tr('复制门户','Copy portal'),buttons,async()=>{await copyText(portalUrl);output(tr('客户门户链接已复制','Customer portal link copied'));});
+      button(tr('复制 Clash','Copy Clash'),buttons,async()=>{await copyText(portalClashUrl);output(tr('Clash 订阅已复制','Clash subscription copied'));});
+      button(upT('hub.preview'),buttons,()=>addSubscriptionFrame(modal(upT('hub.preview')),portalUrl));
       button(tr('编辑','Edit'),buttons,()=>editPlan(plan,view.nodes||[]));
+      button(tr('轮换链接','Rotate link'),buttons,async()=>{
+        if(!await upConfirm(tr(`轮换“${plan.name}”的客户链接？旧 Token 链接会立即失效，自定义短别名仍可使用。`,`Rotate the customer link for “${plan.name}”? The old token link stops working immediately; a custom slug remains available.`),{danger:true}))return;
+        await request('/plans/'+encodeURIComponent(plan.id)+'/rotate-token',{},'POST');
+        await renderPlanCards();output(tr('客户订阅 Token 已轮换','Customer subscription token rotated'));
+      });
+      button(tr('审计与留言','Audit & messages'),buttons,()=>openPlanAudit(plan,()=>renderPlanCards()));
       const reset=button(tr('重置流量','Reset traffic'),buttons,async()=>{if(!await upConfirm(tr(`重置“${plan.name}”的本期流量？`,`Reset the current usage of “${plan.name}”?`),{danger:true}))return;await request('/plans/'+encodeURIComponent(plan.id)+'/reset',{});await renderPlanCards();output(tr('本期流量已重置','Current usage reset'));});
       const remove=button(tr('删除','Delete'),buttons,async()=>{if(!await upConfirm(tr(`删除“${plan.name}”？订阅会立即失效，子服务器上的原节点会恢复。`,`Delete “${plan.name}”? The subscription stops immediately and the original nodes are restored.`),{danger:true}))return;await request('/plans/'+encodeURIComponent(plan.id),{},'DELETE');await renderPlanCards();output(tr('订阅方案已删除','Subscription plan deleted'));});
       remove.classList.add('fleet-danger');reset.classList.add('fleet-danger');
     }
   }
+  function subscriptionPortalPrefix(plan){
+    const value=String(plan?.portalURL||'');
+    const match=/^https?:\/\/[^/]+(\/.*\/)[^/]+$/.exec(value);
+    return match?match[1]:'/p/';
+  }
   async function editPlan(plan,knownNodes) {
-    const catalog=knownNodes||(await loadPlans()).nodes||[];
+    let catalog=knownNodes||(await loadPlans()).nodes||[];
     const body=modal(plan?tr('编辑订阅方案','Edit subscription plan'):tr('新建订阅方案','New subscription plan'));
     const form=el('form',undefined,body),name=field(form,tr('方案名称','Plan name'),plan?.name||'');name.required=true;name.maxLength=80;
     name.oninput=()=>name.setCustomValidity('');
+    const basic=el('div',undefined,form,{className:'fleet-form-grid'});
+    const customerName=field(basic,tr('客户昵称','Customer name'),plan?.customerName||'','text',tr('显示在客户门户标题下方，最多 80 个字符。','Shown under the portal title, up to 80 characters.'));customerName.maxLength=80;
+    const slug=field(basic,tr('自定义短别名（可选）','Custom slug (optional)'),plan?.slug||'','text',tr('例如 alice-01，客户可通过 /p/alice-01 访问；仅小写字母、数字和连字符。','For example alice-01 gives /p/alice-01. Lowercase letters, digits, and hyphens only.'));slug.maxLength=32;slug.pattern='[a-z0-9][a-z0-9-]{1,31}';
+    const tags=field(basic,tr('标签（逗号分隔）','Tags (comma separated)'),(plan?.tags||[]).join(', '),'text',tr('最多 10 个标签，每个不超过 24 个字符。','Up to 10 tags, each up to 24 characters.'));
+    const customerNote=field(form,tr('内部备注（仅管理员可见）','Internal note (admin only)'),plan?.customerNote||'','textarea',tr('绝不显示在公开客户门户中。','Never shown in the public customer portal.'));customerNote.maxLength=500;
+
+    el('h3',tr('配额与全节点通用限速','Quota and universal rate limiting'),form);
+    el('p',tr('所有受管理的单用户协议节点（VLESS、VMess、Trojan、Shadowsocks、Mieru、TUIC、Hysteria2 等）均支持限速。Hysteria2 使用原生控制，其余协议由子节点内置用户态中继限速。','All managed single-user listeners (VLESS, VMess, Trojan, Shadowsocks, Mieru, TUIC, Hysteria2, and more) support rate limits. Hysteria2 uses native control; other protocols use the child node’s built-in userspace relay.'),form,{className:'fleet-callout'});
     const grid=el('div',undefined,form,{className:'fleet-form-grid'});
     const traffic=field(grid,tr('总流量（GB，0 为不限）','Total traffic (GB, 0 = unlimited)'),gbValue(plan?.trafficLimit),'number');traffic.min='0';traffic.step='any';
     const expiry=field(grid,tr('到期时间（留空为不限）','Expiry (empty = unlimited)'),localDateValue(plan?.expiryTime),'datetime-local');
-    const speed=field(grid,tr('每连接限速（Mbps，0 为不限）','Rate limit per connection (Mbps, 0 = unlimited)'),plan?.speedLimit?String(plan.speedLimit):'0','number',tr('仅支持单用户 Hysteria2 入站。限速使用 Brutal 协商，对入站和出口均设上限。','Requires a single-user Hysteria2 listener. Brutal negotiation applies caps in both directions.'));speed.min='0';speed.max='100000';speed.step='1';
+    const speedUp=field(grid,tr('上行限速（Mbps，0 为不限）','Upload limit (Mbps, 0 = unlimited)'),String(plan?.speedLimitUp??plan?.speedLimit??0),'number',tr('作用于客户端到代理节点的上行流量。','Applies to traffic from the client to the proxy node.'));speedUp.min='0';speedUp.max='100000';speedUp.step='1';
+    const speedDown=field(grid,tr('下行限速（Mbps，0 为不限）','Download limit (Mbps, 0 = unlimited)'),String(plan?.speedLimitDown??plan?.speedLimit??0),'number',tr('作用于代理节点到客户端的下行流量。','Applies to traffic from the proxy node to the client.'));speedDown.min='0';speedDown.max='100000';speedDown.step='1';
+    const speedMode=pick(grid,tr('限速模式','Rate limit mode'),[['total',tr('总限速（入站共享）','Total (shared by listener)')],['per-conn',tr('单连接限速','Per connection')]],plan?.speedLimitMode||'total');
     const reset=pick(grid,tr('流量重置','Traffic reset'),[['never',tr('不重置','Never')],['hourly',tr('每小时','Hourly')],['daily',tr('每天','Daily')],['weekly',tr('每周','Weekly')],['monthly',tr('每月','Monthly')]],plan?.resetPeriod||'never');
     const enabledWrap=el('label',undefined,form,{className:'fleet-check'}),enabled=el('input',undefined,enabledWrap,{type:'checkbox',checked:plan?!!plan.enabled:true});el('span',tr('启用方案','Enable plan'),enabledWrap);
+
+    el('h3',tr('一址一客专属客服覆盖','Per-plan support override'),form);
+    const supportOverride=plan?.supportOverride||null;
+    const supportMode=pick(form,tr('客服模式','Support mode'),[['inherit',tr('继承全局默认','Inherit global default')],['custom',tr('本方案独立客服','Custom support for this plan')],['disabled',tr('关闭客服','Disable support')]],supportOverride?.mode||'inherit');
+    const supportFields=el('div',undefined,form,{className:'fleet-form-section'});
+    const supportGrid=el('div',undefined,supportFields,{className:'fleet-form-grid'});
+    const supportTitle=field(supportGrid,tr('客服标题','Support title'),supportOverride?.title||'','text',tr('留空时使用“专属客服”。','Defaults to “Dedicated support” when blank.'));supportTitle.maxLength=160;
+    const supportLink=field(supportGrid,tr('联系外链','Contact link'),supportOverride?.linkURL||'','text',tr('仅允许 http://、https://、mailto: 或 tg://。','Only http://, https://, mailto:, or tg:// are allowed.'));supportLink.maxLength=2048;
+    const supportHours=field(supportGrid,tr('服务时间','Service hours'),supportOverride?.hours||'','text',tr('例如 09:00-21:00。','For example 09:00-21:00.'));supportHours.maxLength=200;
+    const supportQRText=field(supportGrid,tr('客服二维码文本/链接','Support QR text/link'),supportOverride?.qrText||'','text',tr('前端会用 QRious 渲染为客服二维码。','Rendered as a support QR code by QRious.'));supportQRText.maxLength=4096;
+    const supportContact=field(supportFields,tr('联系说明','Contact text'),supportOverride?.contactText||'','textarea');supportContact.maxLength=4000;
+    const supportImage=imageUploadField(supportFields,tr('客服二维码图片（可选）','Support QR image (optional)'),supportOverride?.qrImageDataURL||'',null,tr('仅支持 PNG、JPEG、WebP，data URL 不超过 350000 字节。','PNG, JPEG, or WebP only; data URL up to 350000 bytes.'));
+    const supportAllowWrap=el('label',undefined,supportFields,{className:'fleet-check'}),supportAllow=el('input',undefined,supportAllowWrap,{type:'checkbox',checked:!!supportOverride?.allowMessages});el('span',tr('允许客户在门户页内留言','Allow in-page customer messages'),supportAllowWrap);
+    const syncSupport=()=>{supportFields.hidden=supportMode.value!=='custom';};supportMode.onchange=syncSupport;syncSupport();
+
+    el('h3',tr('独立门户页面覆盖','Per-plan portal override'),form);
+    el('p',tr('留空或选择“跟随默认”的项不会写入方案覆盖，继续使用全局默认。','Blank fields and “Follow default” toggles are not written as plan overrides and continue to inherit global defaults.'),form,{className:'fleet-hint'});
+    const portalOverride=plan?.portalOverride||null;
+    const portalGrid=el('div',undefined,form,{className:'fleet-form-grid'});
+    const pageTitle=field(portalGrid,tr('页面标题','Page title'),portalOverride?.pageTitle||'','text',tr('留空时使用客户昵称或方案名称。','Defaults to the customer name or plan name.'));pageTitle.maxLength=200;
+    const announcement=field(portalGrid,tr('门户公告','Portal announcement'),portalOverride?.announcement||'','textarea');announcement.maxLength=8000;
+    const customFooter=field(portalGrid,tr('自定义页脚','Custom footer'),portalOverride?.customFooter||'','textarea');customFooter.maxLength=4000;
+    const toggleOptions=[['',tr('跟随默认','Follow default')],['true',tr('显示','Show')],['false',tr('隐藏','Hide')]];
+    const toggles=el('div',undefined,form,{className:'fleet-form-grid fleet-portal-toggles'});
+    const showNodes=pick(toggles,tr('节点列表','Node list'),toggleOptions,boolPickValue(portalOverride?.showNodes));
+    const showUsageChart=pick(toggles,tr('每日用量趋势图','Daily usage chart'),toggleOptions,boolPickValue(portalOverride?.showUsageChart));
+    const showSpeedLimit=pick(toggles,tr('限速规格','Rate limit spec'),toggleOptions,boolPickValue(portalOverride?.showSpeedLimit));
+    const showResetCountdown=pick(toggles,tr('重置倒计时','Reset countdown'),toggleOptions,boolPickValue(portalOverride?.showResetCountdown));
+    const showPayment=pick(toggles,tr('支付刷新入口','Payment refresh entry'),toggleOptions,boolPickValue(portalOverride?.showPayment));
+    const showClientGuides=pick(toggles,tr('客户端导入指引','Client setup guide'),toggleOptions,boolPickValue(portalOverride?.showClientGuides));
+
     el('h3',tr('选择节点','Select nodes'),form);
     const search=field(form,tr('搜索节点','Search nodes'),'','search');search.placeholder=tr('服务器、入站或用户名','Server, inbound, or username');
     const selected=new Set((plan?.members||[]).map(member=>[member.nodeId,member.inboundId,member.clientId].join('\u001f')));
     const choices=el('div',undefined,form,{className:'fleet-plan-choices'});
-    const catalogByKey=new Map(catalog.map(node=>[[node.nodeId,node.inboundId,node.clientId].join('\u001f'),node]));
-    for(const key of selected){if(!catalogByKey.has(key))selected.delete(key);}
+    let catalogByKey=new Map(catalog.map(node=>[[node.nodeId,node.inboundId,node.clientId].join('\u001f'),node]));
+    for(const key of [...selected]){if(!catalogByKey.has(key))selected.delete(key);}
     const paint=()=>{
       const query=search.value.trim().toLowerCase();
       const rows=document.createDocumentFragment();
       for(const [key,node] of catalogByKey){
         if(query&&![node.nodeName,node.inboundName,node.username,node.address,node.type].some(value=>String(value||'').toLowerCase().includes(query)))continue;
         const taken=node.planId&&node.planId!==plan?.id;
-        const label=el('label',undefined,rows,{className:'fleet-plan-choice'});
-        const check=el('input',undefined,label,{type:'checkbox',checked:selected.has(key),disabled:!!taken});
+        const row=el('div',undefined,rows,{className:'fleet-plan-choice'});
+        const main=el('label',undefined,row,{className:'fleet-plan-choice-main'});
+        const check=el('input',undefined,main,{type:'checkbox',checked:selected.has(key),disabled:!!taken});
         check.onchange=()=>check.checked?selected.add(key):selected.delete(key);
-        const text=el('span',undefined,label);
+        const text=el('span',undefined,main);
         el('strong',`${node.nodeName} · ${node.inboundName}`,text);
         const detail=taken?tr('已在其他方案中','Used by another plan'):`${node.address}:${node.port}`;
         el('small',`${node.username} · ${node.type} · ${detail}`,text);
+        el('span',node.supportsSpeedLimit?tr('单用户 · 支持全协议限速','Single user · universal rate limit'):tr('多用户共享 · 需隔离后限速','Shared listener · isolate before rate limiting'),text,{className:node.supportsSpeedLimit?'fleet-plan-capability':'fleet-plan-capability fleet-plan-capability-warn'});
+        if(!node.supportsSpeedLimit){
+          const isolate=button(tr('隔离为独立限速端口','Isolate as dedicated rate-limit port'),row,async()=>{
+            const isolated=await request('/plans/isolate-member',{nodeId:node.nodeId,inboundId:node.inboundId,clientId:node.clientId});
+            const fresh=await loadPlans();catalog=fresh.nodes||[];
+            catalogByKey=new Map(catalog.map(item=>[[item.nodeId,item.inboundId,item.clientId].join('\u001f'),item]));
+            selected.delete(key);
+            const nextKey=[isolated.nodeId,isolated.inboundId,isolated.clientId].join('\u001f');
+            if(catalogByKey.has(nextKey))selected.add(nextKey);
+            paint();
+            output(tr('已克隆为单用户独立端口，并自动选中新节点。','Cloned into a dedicated single-user port and selected.'));
+          });
+          isolate.classList.add('fleet-plan-isolate');isolate.disabled=!!taken;
+        }
       }
       if(!rows.childElementCount)empty(rows,tr('没有匹配的节点','No matching nodes'));
       choices.replaceChildren(rows);
@@ -454,15 +668,40 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
       event.preventDefault();
       if(!name.value.trim()){name.setCustomValidity(tr('请填写方案名称','Enter a plan name'));form.reportValidity();return;}
       if(!selected.size){output(tr('至少选择一个节点','Select at least one node'),true);return;}
-      if(Number(speed.value)>0&&[...selected].some(key=>!catalogByKey.get(key).supportsSpeedLimit)){
-        output(tr('所选节点必须全部是单用户 Hysteria2 入站才可限速。','Select only single-user Hysteria2 listeners to apply a rate limit.'),true);return;
+      const upValue=Number(speedUp.value||0),downValue=Number(speedDown.value||0);
+      if(!Number.isInteger(upValue)||!Number.isInteger(downValue)||upValue<0||downValue<0||upValue>100000||downValue>100000){
+        output(tr('上下行限速必须为 0 至 100000 的整数 Mbps。','Upload and download limits must be integers from 0 to 100000 Mbps.'),true);return;
+      }
+      if((upValue>0||downValue>0)&&[...selected].some(key=>!catalogByKey.get(key)?.supportsSpeedLimit)){
+        output(tr('多用户共享入站请先使用一键独立端口隔离后再限速。','Shared multi-user listeners must be isolated to a dedicated port before rate limiting.'),true);return;
       }
       const trafficLimit=Math.round(Number(traffic.value)*1073741824);
       if(!Number.isSafeInteger(trafficLimit)){output(tr('流量额度过大','Traffic quota is too large'),true);return;}
+      const tagList=[...new Set(tags.value.split(/[,，]/).map(value=>value.trim()).filter(Boolean))];
+      if(tagList.length>10||tagList.some(tag=>[...tag].length>24)){output(tr('标签最多 10 个，且每个不超过 24 个字符。','Use up to 10 tags, each no longer than 24 characters.'),true);return;}
+      const slugValue=slug.value.trim();
+      if(slugValue&&!/^[a-z0-9][a-z0-9-]{1,31}$/.test(slugValue)){output(tr('短别名须为 2 至 32 位小写字母、数字或连字符。','The slug must be 2 to 32 lowercase letters, digits, or hyphens.'),true);return;}
+      if(supportMode.value==='custom'&&supportLink.value.trim()&&!safeSupportLink(supportLink.value)){output(tr('客服外链仅支持 http://、https://、mailto: 或 tg://。','Support links allow only http://, https://, mailto:, or tg://.'),true);return;}
       const members=[...selected].map(key=>{const {nodeId,inboundId,clientId}=catalogByKey.get(key);return {nodeId,inboundId,clientId};});
+      const payload={
+        name:name.value.trim(),enabled:enabled.checked,trafficLimit,
+        expiryTime:expiry.value?new Date(expiry.value).getTime():0,
+        speedLimit:Math.max(upValue,downValue),speedLimitUp:upValue,speedLimitDown:downValue,speedLimitMode:speedMode.value,
+        resetPeriod:reset.value,members,customerName:customerName.value.trim(),customerNote:customerNote.value.trim(),tags:tagList,slug:slugValue,
+      };
+      if(supportMode.value==='disabled')payload.support={mode:'disabled'};
+      else if(supportMode.value==='custom')payload.support={mode:'custom',title:supportTitle.value.trim(),contactText:supportContact.value.trim(),linkURL:supportLink.value.trim(),qrText:supportQRText.value.trim(),qrImageDataURL:supportImage.get(),hours:supportHours.value.trim(),allowMessages:supportAllow.checked};
+      const portalPayload={};
+      if(pageTitle.value.trim())portalPayload.pageTitle=pageTitle.value.trim();
+      if(announcement.value.trim())portalPayload.announcement=announcement.value.trim();
+      if(customFooter.value.trim())portalPayload.customFooter=customFooter.value.trim();
+      for(const [key,control] of [['showNodes',showNodes],['showUsageChart',showUsageChart],['showSpeedLimit',showSpeedLimit],['showResetCountdown',showResetCountdown],['showPayment',showPayment],['showClientGuides',showClientGuides]]){
+        const value=pickBool(control.value);if(value!==undefined)portalPayload[key]=value;
+      }
+      if(Object.keys(portalPayload).length)payload.portal=portalPayload;
       save.disabled=true;
       try{
-        await request('/plans'+(plan?'/'+encodeURIComponent(plan.id):''),{name:name.value.trim(),enabled:enabled.checked,trafficLimit,expiryTime:expiry.value?new Date(expiry.value).getTime():0,speedLimit:Number(speed.value),resetPeriod:reset.value,members},plan?'PUT':'POST');
+        await request('/plans'+(plan?'/'+encodeURIComponent(plan.id):''),payload,plan?'PUT':'POST');
         closeDialog();
         await renderPlanCards();
         output(tr('订阅方案已保存','Subscription plan saved'));
@@ -470,6 +709,390 @@ window.UPFleetWorkspace = function ({request, load, selectTarget, hostSettings, 
       finally{save.disabled=false;}
     };
     name.focus();
+  }
+  function openPlanAudit(plan,onChanged){
+    const body=modal(tr(`审计与留言 · ${plan.name}`,`Audit & messages · ${plan.name}`));
+    const host=el('div',undefined,body,{className:'fleet-plan-audit'});
+    const paint=data=>{
+      if(!host.isConnected)return;
+      host.replaceChildren();
+      const toolbar=el('div',undefined,host,{className:'fleet-toolbar fleet-audit-toolbar'});
+      button(tr('刷新审计','Refresh audit'),toolbar,()=>loadAudit());
+      const audit=data?.pullAudit||{};
+      const pullPanel=el('section',undefined,host,{className:'fleet-audit-section'});
+      el('h3',tr('拉取审计','Pull audit'),pullPanel);
+      const facts=el('dl',undefined,pullPanel,{className:'fleet-node-facts'});
+      const fact=(label,value)=>{el('dt',label,facts);el('dd',value,facts);};
+      fact(tr('拉取次数','Pull count'),String(audit.pullCount||0));
+      fact(tr('最近拉取','Last pull'),audit.lastPullAt?formatTime(audit.lastPullAt):'—');
+      fact(tr('最近 IP','Last IP'),audit.lastIP||'—');
+      fact(tr('最近 UA','Last UA'),audit.lastUA||'—');
+      const events=Array.isArray(audit.recent)?audit.recent.slice().reverse():[];
+      if(events.length){
+        const eventList=el('div',undefined,pullPanel,{className:'fleet-audit-events'});
+        for(const event of events){
+          const row=el('div',undefined,eventList,{className:'fleet-audit-event'});
+          el('strong',formatTime(event.at),row);
+          el('code',event.path||'page',row);
+          el('span',`${event.ip||'—'} · ${event.ua||'—'}`,row,{className:'fleet-audit-meta'});
+        }
+      }else el('p',tr('暂无拉取记录。','No pull records yet.'),pullPanel,{className:'fleet-hint'});
+
+      const messages=Array.isArray(data?.messages)?data.messages:[];
+      const messagePanel=el('section',undefined,host,{className:'fleet-audit-section'});
+      const messageHead=el('div',undefined,messagePanel,{className:'fleet-audit-section-head'});
+      el('h3',tr('客户留言','Customer messages'),messageHead);
+      if(Number(data?.unreadMessages)>0)el('span',tr(`${data.unreadMessages} 条未读`,`${data.unreadMessages} unread`),messageHead,{className:'fleet-plan-unread'});
+      const thread=el('div',undefined,messagePanel,{className:'fleet-message-thread'});
+      if(!messages.length)el('p',tr('暂无客户留言。','No customer messages yet.'),thread,{className:'fleet-hint'});
+      for(const message of messages){
+        const sender=message.sender==='admin'?'admin':'customer';
+        const bubble=el('article',undefined,thread,{className:`fleet-message-bubble ${sender}`});
+        const meta=el('div',undefined,bubble,{className:'fleet-message-meta'});
+        el('strong',sender==='admin'?tr('管理员','Admin'):tr('客户','Customer'),meta);
+        el('time',formatTime(message.createdAt),meta);
+        el('p',message.content,bubble,{className:'fleet-message-content'});
+      }
+      const reply=el('form',undefined,messagePanel,{className:'fleet-reply-form'});
+      const input=field(reply,tr('回复客户留言','Reply to customer'),'','textarea');input.maxLength=500;input.rows=3;
+      const replyActions=el('div',undefined,reply,{className:'fleet-toolbar'});
+      const submit=el('button',tr('发送回复','Send reply'),replyActions,{type:'submit',className:'primary-btn'});
+      if(Array.isArray(messages)&&messages.length){
+        const clear=button(tr('清空留言','Clear messages'),replyActions,async()=>{
+          if(!await upConfirm(tr(`清空“${plan.name}”的全部留言？`,`Clear all messages for “${plan.name}”?`),{danger:true}))return;
+          await request('/plans/'+encodeURIComponent(plan.id)+'/messages/clear',{},'POST');
+          await loadAudit();if(onChanged)Promise.resolve(onChanged()).catch(()=>{});
+          output(tr('客户留言已清空','Customer messages cleared'));
+        });
+        clear.classList.add('fleet-danger');
+      }
+      reply.onsubmit=async event=>{
+        event.preventDefault();
+        const content=input.value.trim();
+        if(!content){output(tr('请填写回复内容。','Enter a reply first.'),true);return;}
+        submit.disabled=true;
+        try{
+          await request('/plans/'+encodeURIComponent(plan.id)+'/reply',{content},'POST');
+          input.value='';
+          await loadAudit();if(onChanged)Promise.resolve(onChanged()).catch(()=>{});
+          output(tr('回复已发送','Reply sent'));
+        }catch(error){output(error.message,true);}
+        finally{submit.disabled=false;}
+      };
+    };
+    async function loadAudit(){
+      const data=await request('/plans/'+encodeURIComponent(plan.id)+'/audit');
+      paint(data);
+    }
+    loadAudit().catch(error=>output(error.message,true));
+  }
+  async function renderPlanSettings(panel){
+    const box=block(panel,tr('默认门户与客服','Default portal and support'),tr('这里的配置作为所有订阅方案的默认值。单个方案可以继承、覆盖或关闭客服，不会在未修改时把默认值写死进方案。','These values are defaults for every subscription plan. Individual plans can inherit, override, or disable support without copying defaults into the plan.'));
+    const loading=el('p',tr('正在读取默认设置…','Loading defaults…'),box,{className:'fleet-hint'});
+    let defaults;
+    try{defaults=await request('/plans/settings');}
+    catch(error){loading.remove();empty(box,tr('默认设置不可用','Defaults unavailable'),error.message);output(error.message,true);return;}
+    if(!box.isConnected)return;
+    loading.remove();
+    const form=el('form',undefined,box,{className:'fleet-plan-settings-form'});
+    const errorBox=el('p','',form,{className:'fleet-error',hidden:true,role:'alert'});
+    const fail=message=>{errorBox.hidden=!message;errorBox.textContent=message||'';};
+    const prefix=pick(form,tr('默认门户路径前缀','Default portal path prefix'),[['/p/','/p/'],['/api/subscription-plans/','/api/subscription-plans/']],defaults.portalPrefix||'/p/');
+    el('h3',tr('全局默认客服','Global default support'),form);
+    const supportMode=pick(form,tr('默认客服状态','Default support mode'),[['custom',tr('启用默认客服','Enable default support')],['disabled',tr('关闭默认客服','Disable default support')]],defaults.support?.mode==='disabled'?'disabled':'custom');
+    const supportFields=el('div',undefined,form,{className:'fleet-form-section'});
+    const supportGrid=el('div',undefined,supportFields,{className:'fleet-form-grid'});
+    const supportTitle=field(supportGrid,tr('默认客服标题','Default support title'),defaults.support?.title||'','text');supportTitle.maxLength=160;
+    const supportLink=field(supportGrid,tr('默认联系外链','Default contact link'),defaults.support?.linkURL||'','text',tr('仅允许 http://、https://、mailto: 或 tg://。','Only http://, https://, mailto:, or tg:// are allowed.'));supportLink.maxLength=2048;
+    const supportHours=field(supportGrid,tr('默认服务时间','Default service hours'),defaults.support?.hours||'','text');supportHours.maxLength=200;
+    const supportQR=field(supportGrid,tr('默认客服二维码文本/链接','Default support QR text/link'),defaults.support?.qrText||'','text');supportQR.maxLength=4096;
+    const supportContact=field(supportFields,tr('默认联系说明','Default contact text'),defaults.support?.contactText||'','textarea');supportContact.maxLength=4000;
+    const supportImage=imageUploadField(supportFields,tr('默认客服二维码图片','Default support QR image'),defaults.support?.qrImageDataURL||'',null,tr('仅支持 PNG、JPEG、WebP，data URL 不超过 350000 字节。','PNG, JPEG, or WebP only; data URL up to 350000 bytes.'));
+    const allowWrap=el('label',undefined,supportFields,{className:'fleet-check'}),allowMessages=el('input',undefined,allowWrap,{type:'checkbox',checked:!!defaults.support?.allowMessages});el('span',tr('默认允许客户页内留言','Allow in-page customer messages by default'),allowWrap);
+    const syncSupport=()=>{supportFields.hidden=supportMode.value==='disabled';};supportMode.onchange=syncSupport;syncSupport();
+
+    el('h3',tr('全局默认门户页面','Global default portal page'),form);
+    const portalGrid=el('div',undefined,form,{className:'fleet-form-grid'});
+    const pageTitle=field(portalGrid,tr('默认页面标题','Default page title'),defaults.portal?.pageTitle||'','text');pageTitle.maxLength=200;
+    const announcement=field(portalGrid,tr('默认公告','Default announcement'),defaults.portal?.announcement||'','textarea');announcement.maxLength=8000;
+    const customFooter=field(portalGrid,tr('默认页脚','Default footer'),defaults.portal?.customFooter||'','textarea');customFooter.maxLength=4000;
+    const toggleOptions=[['true',tr('显示','Show')],['false',tr('隐藏','Hide')]];
+    const defaultToggle=value=>value===false?'false':'true';
+    const toggles=el('div',undefined,form,{className:'fleet-form-grid fleet-portal-toggles'});
+    const showNodes=pick(toggles,tr('默认显示节点列表','Show node list by default'),toggleOptions,defaultToggle(defaults.portal?.showNodes));
+    const showUsageChart=pick(toggles,tr('默认显示用量趋势图','Show usage chart by default'),toggleOptions,defaultToggle(defaults.portal?.showUsageChart));
+    const showSpeedLimit=pick(toggles,tr('默认显示限速规格','Show rate limit spec by default'),toggleOptions,defaultToggle(defaults.portal?.showSpeedLimit));
+    const showResetCountdown=pick(toggles,tr('默认显示重置倒计时','Show reset countdown by default'),toggleOptions,defaultToggle(defaults.portal?.showResetCountdown));
+    const showPayment=pick(toggles,tr('默认显示支付刷新入口','Show payment refresh entry by default'),toggleOptions,defaultToggle(defaults.portal?.showPayment));
+    const showClientGuides=pick(toggles,tr('默认显示客户端导入指引','Show client setup guide by default'),toggleOptions,defaultToggle(defaults.portal?.showClientGuides));
+    const actions=el('div',undefined,form,{className:'fleet-dialog-actions fleet-settings-actions'});
+    const save=el('button',tr('保存默认设置','Save defaults'),actions,{type:'submit',className:'primary-btn'});
+    form.onsubmit=async event=>{
+      event.preventDefault();fail('');
+      if(supportMode.value==='custom'&&supportLink.value.trim()&&!safeSupportLink(supportLink.value)){fail(tr('默认客服外链仅支持 http://、https://、mailto: 或 tg://。','Default support links allow only http://, https://, mailto:, or tg://.'));return;}
+      const support=supportMode.value==='disabled'?{mode:'disabled'}:{mode:'custom',title:supportTitle.value.trim(),contactText:supportContact.value.trim(),linkURL:supportLink.value.trim(),qrText:supportQR.value.trim(),qrImageDataURL:supportImage.get(),hours:supportHours.value.trim(),allowMessages:allowMessages.checked};
+      const payload={portalPrefix:prefix.value,support,portal:{pageTitle:pageTitle.value.trim(),announcement:announcement.value.trim(),customFooter:customFooter.value.trim(),showNodes:showNodes.value==='true',showUsageChart:showUsageChart.value==='true',showSpeedLimit:showSpeedLimit.value==='true',showResetCountdown:showResetCountdown.value==='true',showPayment:showPayment.value==='true',showClientGuides:showClientGuides.value==='true'}};
+      save.disabled=true;
+      try{
+        await request('/plans/settings',payload,'PUT');
+        output(tr('默认门户与客服设置已保存','Default portal and support settings saved'));
+      }catch(error){fail(error.message);}
+      finally{save.disabled=false;}
+    };
+  }
+  async function renderPaymentCenter(panel){
+    const box=block(panel,tr('支付刷新订阅流量','Payment refresh'),tr('支付功能默认关闭，不会自动启动 Redroid 容器、外部进程或监听服务。配置完成后可按需启用，并可通过本地模拟回调验证完整履约链路。','Payment is disabled by default and never starts Redroid containers, external processes, or listening services. Configure it first, enable it when ready, and use the local callback simulator to verify fulfillment.'));
+    const loading=el('p',tr('正在读取支付配置…','Loading payment settings…'),box,{className:'fleet-hint'});
+    let config,ordersData;
+    try{[config,ordersData]=await Promise.all([request('/payments/config'),request('/payments/orders')]);}
+    catch(error){loading.remove();empty(box,tr('支付配置不可用','Payment settings unavailable'),error.message);output(error.message,true);return;}
+    if(!box.isConnected)return;
+    loading.remove();
+    const statusHost=el('div',undefined,box,{className:'fleet-payment-status'});
+    const configHost=el('div',undefined,box,{className:'fleet-payment-config'});
+    const templateHost=el('div',undefined,box,{className:'fleet-payment-template'});
+    const ordersHost=el('div',undefined,box,{className:'fleet-payment-orders'});
+    const state={config,ordersData};
+    let skus=(config.skus||[]).map(sku=>({...sku,priceYuan:formatFenInput(sku.priceFen)}));
+    function renderStatus(){
+      statusHost.replaceChildren();
+      const enabled=state.config?.enabled===true,mode=state.config?.listenerMode||'redroid-webhook',listener=state.ordersData?.listener||{};
+      const online=enabled&&mode==='redroid-webhook'&&listener.online===true;
+      const banner=el('section',undefined,statusHost,{className:'fleet-payment-banner'});banner.dataset.state=!enabled?'disabled':online?'online':'offline';
+      const head=el('div',undefined,banner,{className:'fleet-payment-banner-head'});
+      el('strong',!enabled?tr('支付刷新：默认已关闭（未启动）','Payment refresh: disabled by default (not started)'):online?tr('支付刷新已启用 · 监听端在线','Payment refresh enabled · listener online'):tr('支付刷新已启用 · 监听端离线','Payment refresh enabled · listener offline'),head);
+      el('span',paymentModeText(mode),head,{className:'fleet-plan-capability'});
+      el('p',tr('UnifiedProxy 只生成 NAS Redroid 模板文本，不会连接 NAS、启动容器或拉起任何外部服务。开启自动启动的选项始终被强制关闭。','UnifiedProxy only generates NAS Redroid template text. It never connects to the NAS, starts containers, or launches external services. Auto-start is always forced off.'),banner,{className:'fleet-hint'});
+      const facts=el('dl',undefined,banner,{className:'fleet-node-facts'});
+      const fact=(label,value)=>{el('dt',label,facts);el('dd',value,facts);};
+      fact(tr('监听模式','Listener mode'),paymentModeText(mode));
+      fact(tr('监听端状态','Listener status'),online?tr('在线','Online'):tr('离线','Offline'));
+      fact(tr('最后心跳','Last heartbeat'),listener.lastHeartbeatAt?formatTime(listener.lastHeartbeatAt):tr('尚无心跳','No heartbeat yet'));
+      if(listener.deviceName)fact(tr('监听设备','Listener device'),listener.deviceName+(listener.appVersion?` · ${listener.appVersion}`:''));
+      if(listener.lastIP)fact('IP',listener.lastIP);
+      if(!online)el('p',tr('监听端当前离线。请按下方模板在 NAS 或本地环境手工部署，UnifiedProxy 不会自动拉起它。','The listener is offline. Deploy it manually on the NAS or local environment using the template below; UnifiedProxy will not start it automatically.'),banner,{className:'fleet-warning'});
+    }
+    function renderRedroidTemplate(text){
+      templateHost.replaceChildren();
+      el('h3',tr('本地 NAS Redroid 预置配置（只生成文本，不启动）','Local NAS Redroid preset (text only, never started)'),templateHost);
+      el('p',tr('以下内容为只读 Docker Compose 与接入示例。请复制到 NAS 上自行审核并手工启动。','The read-only Docker Compose and integration examples below are for you to review and start manually on the NAS.'),templateHost,{className:'fleet-hint'});
+      const toolbar=el('div',undefined,templateHost,{className:'fleet-toolbar'});
+      button(tr('复制模板','Copy template'),toolbar,async()=>{await copyText(text||'');output(tr('Redroid 模板已复制','Redroid template copied'));});
+      const pre=el('pre','',templateHost,{className:'fleet-command fleet-redroid-template'});pre.textContent=text||'';
+    }
+    function renderSkus(){
+      skuHost.replaceChildren();
+      if(!skus.length){el('p',tr('暂无刷新流量商品，可点击下方按钮添加。','No refresh SKUs yet. Add one below.'),skuHost,{className:'fleet-hint'});return;}
+      skus.forEach((sku,index)=>{
+        const row=el('section',undefined,skuHost,{className:'fleet-sku-row'});
+        const head=el('div',undefined,row,{className:'fleet-sku-head'});
+        el('strong',tr(`商品 ${index+1}`,`SKU ${index+1}`),head);
+        const remove=el('button',tr('移除','Remove'),head,{type:'button',className:'outline-btn fleet-danger'});
+        remove.onclick=()=>{skus.splice(index,1);renderSkus();};
+        const grid=el('div',undefined,row,{className:'fleet-form-grid'});
+        const id=field(grid,tr('商品 ID','SKU ID'),sku.id||'');id.maxLength=64;id.oninput=()=>{sku.id=id.value.trim();};
+        const skuName=field(grid,tr('名称','Name'),sku.name||'');skuName.maxLength=80;skuName.oninput=()=>{sku.name=skuName.value;};
+        const price=field(grid,tr('价格（元，最多两位小数）','Price (CNY, up to 2 decimals)'),sku.priceYuan||'');price.inputMode='decimal';price.oninput=()=>{sku.priceYuan=price.value;};
+        const action=pick(grid,tr('履约动作','Fulfillment action'),[['reset_traffic',tr('刷新本期已用流量','Refresh current usage')],['add_traffic',tr('叠加流量包','Add traffic')],['extend_expiry',tr('仅延长到期','Extend expiry')],['extend_and_reset',tr('续期并刷新流量','Extend and refresh')]],sku.action||'reset_traffic');
+        const addGB=field(grid,tr('叠加流量（GB）','Traffic to add (GB)'),String(sku.addTrafficGB||0),'number');addGB.min='0';addGB.step='any';addGB.oninput=()=>{sku.addTrafficGB=addGB.value;};
+        const extendDays=field(grid,tr('延长天数','Days to extend'),String(sku.extendDays||0),'number');extendDays.min='0';extendDays.step='1';extendDays.oninput=()=>{sku.extendDays=extendDays.value;};
+        const enabled=el('label',undefined,row,{className:'fleet-check'}),enabledInput=el('input',undefined,enabled,{type:'checkbox',checked:sku.enabled!==false});el('span',tr('启用此商品','Enable this SKU'),enabled);enabledInput.onchange=()=>{sku.enabled=enabledInput.checked;};
+        const description=field(row,tr('描述','Description'),sku.description||'','textarea');description.maxLength=500;description.rows=2;description.oninput=()=>{sku.description=description.value;};
+        const syncAction=()=>{addGB.parentElement.hidden=(sku.action||'reset_traffic')!=='add_traffic';extendDays.parentElement.hidden=!['extend_expiry','extend_and_reset'].includes(sku.action||'reset_traffic');};
+        action.onchange=()=>{sku.action=action.value;syncAction();};syncAction();
+      });
+    }
+    const form=el('form',undefined,configHost,{className:'fleet-payment-config-form'});
+    const formError=el('p','',form,{className:'fleet-error fleet-payment-form-error',hidden:true,role:'alert'});
+    const setFormError=message=>{formError.hidden=!message;formError.textContent=message||'';};
+    const checkField=(parent,label,checked)=>{const wrap=el('label',undefined,parent,{className:'fleet-check fleet-check-field'}),input=el('input',undefined,wrap,{type:'checkbox',checked:!!checked});el('span',label,wrap);return input;};
+
+    el('h3',tr('支付开关与监听配置','Payment switch and listener settings'),form);
+    const general=el('div',undefined,form,{className:'fleet-form-grid'});
+    const enabled=checkField(general,tr('启用支付刷新（默认关闭）','Enable payment refresh (default off)'),state.config.enabled===true);
+    const listenerMode=pick(general,tr('监听模式','Listener mode'),[['redroid-webhook',tr('Redroid Webhook','Redroid Webhook')],['manual-only',tr('仅人工核销','Manual approval only')],['disabled',tr('禁用','Disabled')]],state.config.listenerMode||'redroid-webhook');
+    const orderTTL=field(general,tr('订单有效期（秒，60~1800）','Order TTL (seconds, 60-1800)'),String(state.config.orderTTLSeconds||300),'number');orderTTL.min='60';orderTTL.max='1800';orderTTL.step='1';
+    const maxOffset=field(general,tr('防撞单金额偏移上限（分，0~99）','Amount collision offset (fen, 0-99)'),String(state.config.maxOffsetFen??20),'number');maxOffset.min='0';maxOffset.max='99';maxOffset.step='1';
+    const heartbeat=field(general,tr('心跳超时（秒）','Heartbeat timeout (seconds)'),String(state.config.heartbeatTimeoutSec||120),'number');heartbeat.min='1';heartbeat.step='1';
+    const allowManual=checkField(general,tr('允许客户提交人工核对','Allow manual customer claims'),state.config.allowManualClaim!==false);
+    const notice=field(form,tr('支付弹窗提示语','Payment dialog notice'),state.config.noticeText||'','textarea');notice.maxLength=4000;notice.rows=2;
+
+    el('h3',tr('支付宝与微信个人收款码','Alipay and WeChat personal QR codes'),form);
+    const channelGrid=el('div',undefined,form,{className:'fleet-payment-channel-grid'});
+    const alipayPanel=el('section',undefined,channelGrid,{className:'fleet-payment-channel-panel'});
+    el('h4','Alipay',alipayPanel);
+    const alipayEnabled=checkField(alipayPanel,tr('启用支付宝','Enable Alipay'),state.config.alipayEnabled===true);
+    const alipayContent=field(alipayPanel,tr('支付宝二维码文本/链接','Alipay QR content/link'),state.config.alipayQRContent||'','text',tr('例如 https://qr.alipay.com/...','For example https://qr.alipay.com/...'));alipayContent.maxLength=4096;
+    const alipayPreview=qrPreviewField(alipayPanel,alipayContent);
+    const alipayImage=imageUploadField(alipayPanel,tr('支付宝收款码图片（可选）','Alipay QR image (optional)'),state.config.alipayQRImage||'',null,tr('data URL 不超过 350000 字节。','Data URL up to 350000 bytes.'));
+    const wechatPanel=el('section',undefined,channelGrid,{className:'fleet-payment-channel-panel'});
+    el('h4','WeChat',wechatPanel);
+    const wechatEnabled=checkField(wechatPanel,tr('启用微信','Enable WeChat'),state.config.wechatEnabled===true);
+    const wechatContent=field(wechatPanel,tr('微信二维码文本/链接','WeChat QR content/link'),state.config.wechatQRContent||'','text',tr('例如 wxp://...','For example wxp://...'));wechatContent.maxLength=4096;
+    const wechatPreview=qrPreviewField(wechatPanel,wechatContent);
+    const wechatImage=imageUploadField(wechatPanel,tr('微信收款码图片（可选）','WeChat QR image (optional)'),state.config.wechatQRImage||'',null,tr('data URL 不超过 350000 字节。','Data URL up to 350000 bytes.'));
+
+    el('h3',tr('Webhook 密钥管理','Webhook secret management'),form);
+    const secretRow=el('div',undefined,form,{className:'fleet-secret-row'});
+    const secretInput=field(secretRow,tr('Webhook 密钥','Webhook secret'),state.config.webhookSecret||'','password');secretInput.autocomplete='new-password';secretInput.spellcheck=false;
+    const secretActions=el('div',undefined,secretRow,{className:'fleet-secret-actions'});
+    const toggleSecret=el('button',tr('显示','Show'),secretActions,{type:'button',className:'outline-btn'});
+    toggleSecret.onclick=()=>{const reveal=secretInput.type==='password';secretInput.type=reveal?'text':'password';toggleSecret.textContent=reveal?tr('隐藏','Hide'):tr('显示','Show');};
+    button(tr('复制密钥','Copy secret'),secretActions,async()=>{if(!secretInput.value.trim())throw new Error(tr('当前没有可复制的密钥。','There is no secret to copy.'));await copyText(secretInput.value.trim());output(tr('Webhook 密钥已复制','Webhook secret copied'));});
+    button(tr('轮换密钥','Rotate secret'),secretActions,async()=>{
+      if(!await upConfirm(tr('轮换 Webhook 密钥？旧密钥将立即失效，请同步更新 NAS/手机监听端。','Rotate the webhook secret? The old secret stops working immediately; update the NAS or phone listener.'),{danger:true}))return;
+      const updated=await request('/payments/rotate-secret',{},'POST');state.config=updated;secretInput.value=updated.webhookSecret||'';renderStatus();output(tr('Webhook 密钥已轮换','Webhook secret rotated'));
+    });
+
+    el('h3',tr('刷新流量商品（SKU）管理','Refresh traffic SKU management'),form);
+    el('p',tr('价格以元输入并在提交时按整数分精确转换，不使用浮点金额运算。','Prices are entered in yuan and converted to integer fen exactly on submit without floating point money arithmetic.'),form,{className:'fleet-hint'});
+    const skuHost=el('div',undefined,form,{className:'fleet-sku-list'});
+    const skuActions=el('div',undefined,form,{className:'fleet-payment-subactions'});
+    button(tr('添加商品','Add SKU'),skuActions,()=>{
+      let id='sku-'+Date.now().toString(36);while(skus.some(sku=>sku.id===id))id+='-x';
+      skus.push({id,name:'',description:'',enabled:true,priceYuan:'10.00',action:'reset_traffic',addTrafficGB:0,extendDays:0});renderSkus();
+    });
+
+    el('h3',tr('本地 NAS Redroid 预置参数','Local NAS Redroid preset fields'),form);
+    const redroid=state.config.redroid||{};
+    const redroidGrid=el('div',undefined,form,{className:'fleet-form-grid'});
+    const nasHost=field(redroidGrid,tr('NAS 主机（仅配置展示）','NAS host (display only)'),redroid.nasHost||'','text',tr('仅写入模板，不会自动连接。','Written to the template only; no connection is made.'));nasHost.maxLength=255;
+    const containerName=field(redroidGrid,tr('容器名称','Container name'),redroid.containerName||'unifiedproxy-redroid','text');containerName.maxLength=120;
+    const androidImage=field(redroidGrid,tr('Android 镜像','Android image'),redroid.androidImage||'redroid/redroid:12.0.0-latest','text');androidImage.maxLength=255;
+    const listenerApp=pick(redroidGrid,tr('监听端应用','Listener app'),[['vmq',tr('VMQ','VMQ')],['macrodroid','MacroDroid'],['tasker','Tasker'],['custom',tr('自定义','Custom')]],redroid.listenerApp||'vmq');
+    const publicWebhookBase=field(redroidGrid,tr('控制端公网回调地址','Public webhook base URL'),redroid.publicWebhookBase||'','url',tr('例如 https://panel.example.com；留空则模板使用占位符。','For example https://panel.example.com; leave blank to use a placeholder.'));publicWebhookBase.maxLength=500;
+    const autoWrap=el('label',undefined,form,{className:'fleet-check'}),autoStart=el('input',undefined,autoWrap,{type:'checkbox',checked:false,disabled:true});el('span',tr('自动启动（恒为关闭，仅手工部署启动）','Auto-start (always off; start manually only)'),autoWrap);autoStart.checked=false;
+
+    const saveActions=el('div',undefined,form,{className:'fleet-payment-form-actions'});
+    const save=el('button',tr('保存支付配置','Save payment settings'),saveActions,{type:'submit',className:'primary-btn'});
+    renderSkus();
+
+    form.onsubmit=async event=>{
+      event.preventDefault();setFormError('');
+      const integerField=(input,min,max,label)=>{const value=Number(input.value);if(!Number.isInteger(value)||value<min||value>max)throw new Error(label);return value;};
+      try{
+        const orderTTLValue=integerField(orderTTL,60,1800,tr('订单有效期必须在 60 至 1800 秒之间。','Order TTL must be between 60 and 1800 seconds.'));
+        const maxOffsetValue=integerField(maxOffset,0,99,tr('防撞单金额偏移上限必须在 0 至 99 分之间。','The amount collision offset must be between 0 and 99 fen.'));
+        const heartbeatValue=integerField(heartbeat,1,31536000,tr('心跳超时必须为正整数秒。','The heartbeat timeout must be a positive integer.' ));
+        const parsedSKUs=[],seenIDs=new Set();
+        for(const sku of skus){
+          const id=String(sku.id||'').trim(),skuName=String(sku.name||'').trim();
+          if(!id||!skuName)throw new Error(tr('每个商品都必须填写 ID 和名称。','Each SKU needs an ID and name.'));
+          if(seenIDs.has(id))throw new Error(tr(`商品 ID 重复：${id}`,`Duplicate SKU ID: ${id}`));
+          seenIDs.add(id);
+          const priceFen=parseYuanToFen(sku.priceYuan);
+          if(priceFen===null)throw new Error(tr(`商品 ${id} 的价格无效，请输入 0.01 至 100000.00、最多两位小数的金额。`,`Invalid price for ${id}; enter 0.01 to 100000.00 with at most two decimals.`));
+          const action=sku.action||'reset_traffic',item={id,name:skuName,description:String(sku.description||'').trim(),enabled:sku.enabled!==false,priceFen,action};
+          if(action==='add_traffic'){
+            const addGB=Number(sku.addTrafficGB);
+            if(!Number.isFinite(addGB)||addGB<=0)throw new Error(tr(`商品 ${id} 的叠加流量必须大于 0 GB。`,`Traffic to add for ${id} must be greater than 0 GB.`));
+            item.addTrafficGB=addGB;
+          }
+          if(action==='extend_expiry'||action==='extend_and_reset'){
+            const days=Number(sku.extendDays);
+            if(!Number.isInteger(days)||days<1)throw new Error(tr(`商品 ${id} 的延长天数必须为正整数。`,`Days to extend for ${id} must be a positive integer.`));
+            item.extendDays=days;
+          }
+          if(Array.isArray(sku.planIds))item.planIds=sku.planIds;
+          parsedSKUs.push(item);
+        }
+        const payload={
+          enabled:enabled.checked,listenerMode:listenerMode.value,webhookSecret:secretInput.value.trim()||state.config.webhookSecret||'',
+          orderTTLSeconds:orderTTLValue,maxOffsetFen:maxOffsetValue,allowManualClaim:allowManual.checked,heartbeatTimeoutSec:heartbeatValue,
+          alipayEnabled:alipayEnabled.checked,alipayQRContent:alipayContent.value.trim(),alipayQRImage:alipayImage.get(),
+          wechatEnabled:wechatEnabled.checked,wechatQRContent:wechatContent.value.trim(),wechatQRImage:wechatImage.get(),
+          noticeText:notice.value.trim(),
+          redroid:{nasHost:nasHost.value.trim(),containerName:containerName.value.trim(),androidImage:androidImage.value.trim(),listenerApp:listenerApp.value,publicWebhookBase:publicWebhookBase.value.trim(),autoStart:false},
+          skus:parsedSKUs,
+        };
+        save.disabled=true;
+        try{
+          const updated=await request('/payments/config',payload,'PUT');
+          state.config=updated;secretInput.value=updated.webhookSecret||'';
+          skus=(updated.skus||[]).map(sku=>({...sku,priceYuan:formatFenInput(sku.priceFen)}));renderSkus();
+          alipayContent.value=updated.alipayQRContent||'';alipayImage.set(updated.alipayQRImage||'');alipayPreview.paint();
+          wechatContent.value=updated.wechatQRContent||'';wechatImage.set(updated.wechatQRImage||'');wechatPreview.paint();
+          renderRedroidTemplate(updated.redroidTemplate||'');
+          renderStatus();
+          try{await reloadOrders();}catch{}
+          output(tr('支付配置已保存；未启动任何外部服务或容器。','Payment settings saved; no external service or container was started.'));
+        }catch(error){setFormError(error.message);output(error.message,true);}
+        finally{save.disabled=false;}
+      }catch(error){
+        setFormError(error.message);output(error.message,true);
+      }
+    };
+
+    function renderOrders(){
+      ordersHost.replaceChildren();
+      const head=el('div',undefined,ordersHost,{className:'fleet-payment-orders-head'});
+      el('h3',tr('订单管理、人工核销与模拟回调测试','Orders, manual approval, and callback simulation'),head);
+      button(tr('刷新订单','Refresh orders'),head,()=>reloadOrders());
+      const orders=Array.isArray(state.ordersData?.orders)?state.ordersData.orders:[];
+      if(!orders.length)empty(ordersHost,tr('暂无支付订单','No payment orders yet'),tr('启用支付后，客户创建订单或管理员模拟回调后会显示在这里。','Orders created by customers or simulated by an administrator appear here once payment is enabled.'));
+      else{
+        const wrap=el('div',undefined,ordersHost,{className:'fleet-payment-table-wrap'});
+        const table=el('table',undefined,wrap,{className:'fleet-payment-table'});
+        const thead=el('thead',undefined,table),headerRow=el('tr',undefined,thead);
+        for(const label of [tr('订单号','Order no.'),tr('方案','Plan'),tr('套餐','SKU'),tr('渠道','Channel'),tr('原价 / 实付','Original / paid'),tr('确认码','Code'),tr('状态','Status'),tr('时间','Time'),tr('操作','Actions')])el('th',label,headerRow);
+        const tbody=el('tbody',undefined,table);
+        for(const order of orders){
+          const row=el('tr',undefined,tbody);
+          el('td',order.orderNo||order.id,row);
+          el('td',order.planName||order.planId||'—',row);
+          el('td',order.skuName||order.skuId||'—',row);
+          el('td',paymentChannelText(order.channel),row);
+          el('td',`${formatFenDisplay(order.originalFen)} / ${formatFenDisplay(order.payableFen)}`,row);
+          el('td',order.confirmCode||'—',row);
+          const statusCell=el('td',undefined,row),statusBadge=el('span',paymentStatusText(order.status),statusCell,{className:'fleet-payment-badge'});statusBadge.dataset.state=order.status;
+          el('td',formatTime(order.createdAt),row);
+          const actionCell=el('td',undefined,row),actionWrap=el('div',undefined,actionCell,{className:'fleet-payment-row-actions'});
+          const actionable=['pending','manual_review','expired','paid'].includes(order.status);
+          if(actionable){
+            button(tr('确认收款并刷新','Confirm and apply'),actionWrap,async()=>{
+              if(!await upConfirm(tr(`确认已收到订单 ${order.orderNo||order.id} 的 ${formatFenDisplay(order.payableFen)}，并立即执行方案刷新/加量？`,`Confirm receipt of ${formatFenDisplay(order.payableFen)} for order ${order.orderNo||order.id} and apply the plan update now?`)))return;
+              const updated=await request('/payments/orders/'+encodeURIComponent(order.id)+'/approve',{},'POST');
+              output(updated.fulfillmentSummary||tr('订单已人工核销并履约','Order approved and fulfilled'));
+              await reloadOrders();
+            });
+            if(order.status==='pending'){
+              button(tr('模拟收款回调','Simulate webhook'),actionWrap,async()=>{
+                const result=await request('/payments/test-simulate',{orderId:order.id});
+                output(result?.fulfillmentSummary||result?.status||result);await reloadOrders();
+              });
+            }
+          }
+          if(['pending','manual_review','expired'].includes(order.status)){
+            const cancel=button(tr('取消','Cancel'),actionWrap,async()=>{
+              if(!await upConfirm(tr(`取消订单 ${order.orderNo||order.id}？`,`Cancel order ${order.orderNo||order.id}?`),{danger:true}))return;
+              await request('/payments/orders/'+encodeURIComponent(order.id)+'/cancel',{},'POST');
+              await reloadOrders();output(tr('订单已取消','Order cancelled'));
+            });
+            cancel.classList.add('fleet-danger');
+          }
+          if(!actionWrap.childElementCount)el('span','—',actionWrap);
+        }
+      }
+      const eventBody=details(ordersHost,tr('最近 Webhook 回调审计','Recent webhook events'));
+      const events=Array.isArray(state.ordersData?.webhookEvents)?state.ordersData.webhookEvents:[];
+      if(!events.length)el('p',tr('暂无 Webhook 回调记录。','No webhook events yet.'),eventBody,{className:'fleet-hint'});
+      else{
+        const eventList=el('div',undefined,eventBody,{className:'fleet-audit-events'});
+        for(const event of events){
+          const row=el('div',undefined,eventList,{className:'fleet-audit-event'});
+          el('strong',formatTime(event.receivedAt),row);
+          el('code',`${event.channel||'—'} · ${formatFenDisplay(event.amountFen)} · ${event.status||'—'}`,row);
+          el('span',[event.fingerprint,event.matchedOrderId,event.detail].filter(Boolean).join(' · ')||'—',row,{className:'fleet-audit-meta'});
+        }
+      }
+    }
+    async function reloadOrders(){
+      const next=await request('/payments/orders');
+      state.ordersData=next;
+      if(!ordersHost.isConnected)return;
+      renderStatus();renderOrders();
+    }
+    renderStatus();renderRedroidTemplate(state.config.redroidTemplate||'');renderOrders();
   }
   function renderSubscriptions(content) {
     const box=block(content,t('subscriptions'),tr('汇总所有子服务器的用户订阅。订阅地址包含访问令牌，请只分享给对应用户。','Aggregated subscriptions across child servers. URLs contain access tokens; share only with the intended user.'));

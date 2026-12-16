@@ -22,11 +22,15 @@ import (
 )
 
 type fleetConsole struct {
-	store   *control.Store
-	server  *control.Server
-	dataDir string
-	mu      sync.Mutex
-	editors map[string]*App
+	store        *control.Store
+	server       *control.Server
+	dataDir      string
+	mu           sync.Mutex
+	editors      map[string]*App
+	pullMu       sync.Mutex
+	pullPending  map[string]*subscriptionPlanPullPending
+	messageMu    sync.Mutex
+	messageRates map[string][]time.Time
 }
 
 func (a *App) withFleetTransport(next http.Handler) http.Handler {
@@ -523,6 +527,10 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 	f := a.fleet
 	path := strings.TrimPrefix(r.URL.Path, "/api/fleet")
 	path = strings.Trim(path, "/")
+	if path == "payments" || strings.HasPrefix(path, "payments/") {
+		a.handleFleetPayments(w, r, path)
+		return
+	}
 	respond := func(data any, err error) {
 		if err != nil {
 			writeJSON(w, 400, apiResponse{Message: err.Error()})
@@ -674,15 +682,20 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 	default:
 		parts := strings.Split(path, "/")
 		if len(parts) >= 2 && parts[0] == "plans" {
-			action := ""
-			if len(parts) == 3 {
-				action = parts[2]
-			}
-			if len(parts) > 3 {
+			switch {
+			case len(parts) == 2 && parts[1] == "settings":
+				a.handleSubscriptionPlanSettings(w, r)
+			case len(parts) == 2 && parts[1] == "isolate-member":
+				a.handleSubscriptionPlanIsolateMember(w, r)
+			case len(parts) == 2:
+				a.handleSubscriptionPlan(w, r, parts[1], "")
+			case len(parts) == 3:
+				a.handleSubscriptionPlan(w, r, parts[1], parts[2])
+			case len(parts) == 4 && parts[2] == "messages" && parts[3] == "clear":
+				a.handleSubscriptionPlan(w, r, parts[1], "messages/clear")
+			default:
 				http.NotFound(w, r)
-				return
 			}
-			a.handleSubscriptionPlan(w, r, parts[1], action)
 			return
 		}
 		if len(parts) < 2 || parts[0] != "nodes" {

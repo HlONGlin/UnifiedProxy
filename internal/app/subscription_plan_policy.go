@@ -18,6 +18,7 @@ import (
 type subscriptionInboundPolicy struct {
 	BlockedClients []string               `json:"blockedClients,omitempty"`
 	Bandwidth      *subscriptionBandwidth `json:"bandwidth,omitempty"`
+	RateLimit      *subscriptionRateLimit `json:"rateLimit,omitempty"`
 	SpeedLimit     int                    `json:"speedLimit,omitempty"`
 }
 
@@ -25,6 +26,13 @@ type subscriptionBandwidth struct {
 	Up                    string `json:"up,omitempty"`
 	Down                  string `json:"down,omitempty"`
 	IgnoreClientBandwidth bool   `json:"ignoreClientBandwidth,omitempty"`
+}
+
+type subscriptionRateLimit struct {
+	UpMbps   int    `json:"upMbps,omitempty"`
+	DownMbps int    `json:"downMbps,omitempty"`
+	Mode     string `json:"mode,omitempty"`   // "total" | "per-conn"
+	Engine   string `json:"engine,omitempty"` // "hysteria2-native" | "userspace-relay"
 }
 
 func clearSubscriptionPolicy(state *State) {
@@ -49,7 +57,7 @@ func clearSubscriptionPolicy(state *State) {
 }
 
 func supportsPlanSpeedLimit(inbound Inbound) bool {
-	return inbound.Type == "hysteria2" && len(inbound.Clients) == 1 && inbound.Native == nil
+	return inbound.Native == nil && len(inbound.Clients) == 1 && supportsSubscriptionPlan(inbound)
 }
 
 func supportsSubscriptionPlan(inbound Inbound) bool {
@@ -89,21 +97,33 @@ func applySubscriptionPolicy(id string, state *State, store subscriptionPlanStor
 				client.Enabled = false
 				policy.BlockedClients = append(policy.BlockedClients, client.ID)
 			}
-			if plan.SpeedLimit > 0 {
-				if !supportsPlanSpeedLimit(*inbound) {
-					return fmt.Errorf("入站 %s 已设置订阅限速，须保留单用户 Hysteria2 配置", inbound.Name)
-				}
+			up, down := plan.effectiveUpMbps(), plan.effectiveDownMbps()
+			if up <= 0 && down <= 0 {
+				continue
+			}
+			if !supportsPlanSpeedLimit(*inbound) {
+				return fmt.Errorf("入站 %s：多用户共享入站请先使用一键独立端口隔离后再限速", inbound.Name)
+			}
+			mode := plan.effectiveSpeedLimitMode()
+			policy.SpeedLimit = max(up, down)
+			if inbound.Type == "hysteria2" && up > 0 && down > 0 {
 				hysteria := &inbound.Hysteria
-				policy.SpeedLimit = plan.SpeedLimit
 				policy.Bandwidth = &subscriptionBandwidth{hysteria.Up, hysteria.Down, hysteria.IgnoreClientBandwidth}
-				hysteria.Up = limitedHysteriaBandwidth(hysteria.Up, plan.SpeedLimit)
-				hysteria.Down = limitedHysteriaBandwidth(hysteria.Down, plan.SpeedLimit)
+				policy.RateLimit = &subscriptionRateLimit{
+					UpMbps: up, DownMbps: down, Mode: mode, Engine: "hysteria2-native",
+				}
+				hysteria.Up = limitedHysteriaBandwidth(hysteria.Up, up)
+				hysteria.Down = limitedHysteriaBandwidth(hysteria.Down, down)
 				// A nonzero receive rate with this flag rejects clients asking
 				// for BBR in place of the negotiated Brutal connection rate.
 				hysteria.IgnoreClientBandwidth = true
+			} else {
+				policy.RateLimit = &subscriptionRateLimit{
+					UpMbps: up, DownMbps: down, Mode: mode, Engine: "userspace-relay",
+				}
 			}
 		}
-		if len(policy.BlockedClients) > 0 || policy.Bandwidth != nil {
+		if len(policy.BlockedClients) > 0 || policy.Bandwidth != nil || policy.RateLimit != nil {
 			if state.SubscriptionPolicy == nil {
 				state.SubscriptionPolicy = map[string]subscriptionInboundPolicy{}
 			}
@@ -216,12 +236,27 @@ func (f *fleetConsole) syncSubscriptionPolicy(node *control.Node, store subscrip
 		return err
 	}
 	if maps.EqualFunc(oldPolicy, state.SubscriptionPolicy, func(left, right subscriptionInboundPolicy) bool {
-		bandwidthMatches := left.Bandwidth == right.Bandwidth ||
-			left.Bandwidth != nil && right.Bandwidth != nil && *left.Bandwidth == *right.Bandwidth
-		return bandwidthMatches && left.SpeedLimit == right.SpeedLimit && slices.Equal(left.BlockedClients, right.BlockedClients)
+		return subscriptionBandwidthEqual(left.Bandwidth, right.Bandwidth) &&
+			subscriptionRateLimitEqual(left.RateLimit, right.RateLimit) &&
+			left.SpeedLimit == right.SpeedLimit &&
+			slices.Equal(left.BlockedClients, right.BlockedClients)
 	}) {
 		return nil
 	}
 	_, err := f.publishFleetState(node.ID, state, node.Desired.Certificates, node.Desired.Sidecars)
 	return err
+}
+
+func subscriptionBandwidthEqual(left, right *subscriptionBandwidth) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
+}
+
+func subscriptionRateLimitEqual(left, right *subscriptionRateLimit) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }

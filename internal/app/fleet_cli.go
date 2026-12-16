@@ -170,6 +170,9 @@ func (a *App) initializeFleet(ctx context.Context, dir string) error {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		if _, err := loadPaymentStore(dir); err != nil {
+			return fmt.Errorf("initialize payment settings: %w", err)
+		}
 		if err := a.refreshFleetSubscriptions(); err != nil {
 			log.Printf("refresh fleet subscription tokens: %v", err)
 		}

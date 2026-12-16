@@ -635,6 +635,7 @@ type CoreManager struct {
 	maintenanceMu      sync.Mutex
 	coreMu             sync.Mutex
 	fleetApplying      bool
+	relays             *rateLimitRelayManager
 	remote             bool // control-side editors render models without running a local core
 	fleetControl       bool // subscription tokens cover published child nodes as well as local inbounds
 	mu                 sync.Mutex
@@ -1150,17 +1151,17 @@ func (a *App) panelRoutes(serveSubscriptions bool) http.Handler {
 	mux.HandleFunc("/api/fleet/", a.auth(a.handleFleet))
 	handler := a.withPanelPath(a.withFleetWorkspace(a.withFleetPanel(mux)))
 	if serveSubscriptions {
-		return logging(a.withFleetTransport(a.withPeerNetwork(a.withSubscriptions(handler))))
+		return logging(a.withPaymentWebhooks(a.withFleetTransport(a.withPeerNetwork(a.withSubscriptions(handler)))))
 	}
-	return logging(a.withFleetTransport(a.withPeerNetwork(handler)))
+	return logging(a.withPaymentWebhooks(a.withFleetTransport(a.withPeerNetwork(handler))))
 }
 
 func (a *App) subscriptionRoutes() http.Handler {
-	return logging(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return logging(a.withPaymentWebhooks(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.handleSubscriptionRequest(w, r) {
 			http.NotFound(w, r)
 		}
-	}))
+	})))
 }
 
 func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -1691,8 +1692,14 @@ func logging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		next.ServeHTTP(w, r)
-		if r.URL.Path != "/api/state" && !strings.HasPrefix(r.URL.Path, subscriptionPlanPrefix) {
-			log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
+		loggedPath := r.URL.Path
+		if (loggedPath == "/api/payments/webhook/personal" || loggedPath == "/api/payments/webhook/heartbeat") && r.URL.RawQuery != "" {
+			loggedPath += "?<redacted>"
+		}
+		if r.URL.Path != "/api/state" &&
+			!strings.HasPrefix(r.URL.Path, subscriptionPlanPrefix) &&
+			!strings.HasPrefix(r.URL.Path, subscriptionPortalPrefix) {
+			log.Printf("%s %s %s", r.Method, loggedPath, time.Since(start).Round(time.Millisecond))
 		}
 	})
 }
@@ -2834,7 +2841,15 @@ func (m *CoreManager) deleteInbound(id string) error {
 func (m *CoreManager) renderConfig() ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return renderStateConfig(m.state)
+	state := m.state
+	if m.relays != nil {
+		rewritten, _, err := m.relays.prepareState(state)
+		if err != nil {
+			return nil, err
+		}
+		state.Inbounds = rewritten
+	}
+	return renderStateConfig(state)
 }
 
 func renderStateConfig(state State) ([]byte, error) {
@@ -4686,7 +4701,15 @@ func valueOr(value, fallback string) string {
 func (m *CoreManager) writeConfig() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	data, err := renderStateConfig(m.state)
+	state := m.state
+	if m.relays != nil {
+		rewritten, _, err := m.relays.prepareState(state)
+		if err != nil {
+			return err
+		}
+		state.Inbounds = rewritten
+	}
+	data, err := renderStateConfig(state)
 	if err != nil {
 		return err
 	}
@@ -4726,42 +4749,62 @@ func (m *CoreManager) startCoreLocked() error {
 		return nil
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.runningLocked() {
+		m.mu.Unlock()
 		return nil
 	}
+	relays := m.relays
+	coreState := m.state
+	var specs []relaySpec
+	if relays != nil {
+		rewritten, prepared, err := relays.prepareState(coreState)
+		if err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		coreState.Inbounds = rewritten
+		specs = prepared
+	}
 	activeInbounds := make(map[string]Inbound)
-	config, err := renderStateConfigForCore(m.state, time.Now().UnixMilli(), activeInbounds)
+	config, err := renderStateConfigForCore(coreState, time.Now().UnixMilli(), activeInbounds)
 	if err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	configPath := filepath.Join(m.dataDir, "config.yaml")
 	if err := os.WriteFile(configPath, config, 0600); err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	corePath := strings.TrimSpace(m.state.Settings.CorePath)
 	if corePath == "" {
+		m.mu.Unlock()
 		return fmt.Errorf("请先设置 Mihomo 核心路径")
 	}
 	if _, err := os.Stat(corePath); err != nil {
+		m.mu.Unlock()
 		return fmt.Errorf("找不到 Mihomo 核心: %s", corePath)
 	}
 	testCmd := exec.Command(corePath, "-d", m.dataDir, "-t", "-f", configPath)
 	testCmd.Dir = m.dataDir
 	if output, err := testCmd.CombinedOutput(); err != nil {
+		m.mu.Unlock()
 		return fmt.Errorf("Mihomo 配置测试失败: %s", strings.TrimSpace(string(output)))
 	}
 	cmd := exec.Command(corePath, "-d", m.dataDir, "-f", configPath)
 	cmd.Dir = m.dataDir
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	if err := cmd.Start(); err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	done := make(chan struct{})
@@ -4775,14 +4818,40 @@ func (m *CoreManager) startCoreLocked() error {
 	go func() {
 		err := cmd.Wait()
 		m.mu.Lock()
+		var stopRelays *rateLimitRelayManager
 		if m.cmd == cmd {
 			m.addLogLocked("Mihomo 已退出: " + errorText(err))
 			m.cmd = nil
 			m.coreInbounds = nil
+			stopRelays = m.relays
 		}
 		m.mu.Unlock()
+		if stopRelays != nil {
+			_ = stopRelays.StopAll()
+		}
 		close(done)
 	}()
+	m.mu.Unlock()
+	if relays != nil {
+		m.mu.Lock()
+		alive := m.runningLocked()
+		m.mu.Unlock()
+		if !alive {
+			_ = relays.StopAll()
+			return errors.New("Mihomo exited during startup")
+		}
+		if err := relays.Apply(specs); err != nil {
+			_ = m.stopCoreLocked()
+			return fmt.Errorf("start rate limit relay: %w", err)
+		}
+		m.mu.Lock()
+		alive = m.runningLocked()
+		m.mu.Unlock()
+		if !alive {
+			_ = relays.StopAll()
+			return errors.New("Mihomo exited during startup")
+		}
+	}
 	return nil
 }
 
@@ -4817,23 +4886,37 @@ func (m *CoreManager) stopCore() error {
 func (m *CoreManager) stopCoreLocked() error {
 	m.mu.Lock()
 	if !m.runningLocked() {
+		relays := m.relays
+		m.coreInbounds = nil
 		m.mu.Unlock()
+		if relays != nil {
+			return relays.StopAll()
+		}
 		return nil
 	}
 	cmd, done := m.cmd, m.coreDone
-	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	relays := m.relays
+	killErr := cmd.Process.Kill()
+	if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
 		m.mu.Unlock()
-		return err
+		if relays != nil {
+			_ = relays.StopAll()
+		}
+		return killErr
 	}
 	m.cmd = nil
 	m.coreInbounds = nil
 	m.addLogLocked("Mihomo 已停止")
 	_ = m.saveLocked()
 	m.mu.Unlock()
+	var relayErr error
+	if relays != nil {
+		relayErr = relays.StopAll()
+	}
 	if done != nil {
 		<-done
 	}
-	return nil
+	return relayErr
 }
 
 func (m *CoreManager) restartCore() error {

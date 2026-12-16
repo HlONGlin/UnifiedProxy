@@ -166,12 +166,20 @@ func inboundBindNetworks(in Inbound) (tcp, udp bool) {
 func (m *CoreManager) checkInboundBindLocked(in Inbound) error {
 	tcp, udp := inboundBindNetworks(in)
 	listen, _ := parseInboundListen(in.Listen)
+	if m.relays != nil {
+		ownTCP, ownUDP := m.relays.OwnsBind(in.ID, listen, in.Port)
+		tcp = tcp && !ownTCP
+		udp = udp && !ownUDP
+	}
 	if current, ok := m.coreInbounds[in.ID]; ok && current.Port == in.Port {
 		currentListen, _ := parseInboundListen(current.Listen)
 		if currentListen == listen {
 			ownTCP, ownUDP := inboundBindNetworks(current)
 			tcp, udp = tcp && !ownTCP, udp && !ownUDP
 		}
+	}
+	if !tcp && !udp {
+		return nil
 	}
 	address := net.JoinHostPort(listen, strconv.Itoa(in.Port))
 	if (tcp && inboundAddressInUse(probeInboundPort("tcp", address))) ||

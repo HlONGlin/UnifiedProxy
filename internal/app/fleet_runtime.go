@@ -25,6 +25,7 @@ import (
 
 type nodeRuntime struct {
 	manager       *CoreManager
+	relays        *rateLimitRelayManager
 	mu            sync.Mutex
 	applied       *fleet.DesiredState
 	sidecars      *agent.Sidecars
@@ -44,6 +45,27 @@ func copyState(s State) State {
 	_ = json.Unmarshal(b, &result)
 	return result
 }
+
+func (n *nodeRuntime) ensureRelayManagerLocked() *rateLimitRelayManager {
+	if n.relays != nil {
+		n.manager.mu.Lock()
+		if n.manager.relays == nil {
+			n.manager.relays = n.relays
+		}
+		n.manager.mu.Unlock()
+		return n.relays
+	}
+	n.manager.mu.Lock()
+	if n.manager.relays != nil {
+		n.relays = n.manager.relays
+	} else {
+		n.relays = newRateLimitRelayManager()
+		n.manager.relays = n.relays
+	}
+	n.manager.mu.Unlock()
+	return n.relays
+}
+
 func (n *nodeRuntime) Snapshot() fleet.Status {
 	// Certificate operations may take n.mu while holding certificateMu.
 	// Read certificate metadata before taking n.mu to keep the lock order consistent.
@@ -130,6 +152,12 @@ func (n *nodeRuntime) Snapshot() fleet.Status {
 }
 
 func (n *nodeRuntime) recover() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	relays := n.ensureRelayManagerLocked()
+	if err := relays.StopAll(); err != nil {
+		return fmt.Errorf("stop stale rate limit relays: %w", err)
+	}
 	m := n.manager
 	path := filepath.Join(m.dataDir, "apply-transaction.json")
 	var tx applyTransaction
@@ -204,6 +232,7 @@ func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredSta
 	if err := desired.Validate(); err != nil {
 		return err
 	}
+	relays := n.ensureRelayManagerLocked()
 	stopped, err := m.coreStopped()
 	if err != nil {
 		return err
@@ -273,6 +302,7 @@ func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredSta
 	running := m.runningLocked()
 	oldCoreInbounds := m.coreInbounds
 	m.mu.Unlock()
+	oldRelaySpecs := relays.Specs()
 	defer func() { m.mu.Lock(); m.fleetApplying = false; m.mu.Unlock() }()
 	incoming.Settings = old.Settings
 	if desired.NodeID != "standalone" {
@@ -335,8 +365,20 @@ func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredSta
 	}
 	incoming.Traffic = old.Traffic
 	incoming.OutboundTraffic = old.OutboundTraffic
+	coreIncoming := incoming
+	var relaySpecs []relaySpec
+	if validateOnly {
+		coreIncoming.Inbounds, relaySpecs, err = rewriteInboundsForCoreAt(
+			incoming.Inbounds, incoming.SubscriptionPolicy, nil, relayReservedPorts(incoming), time.Now().UnixMilli(),
+		)
+	} else {
+		coreIncoming.Inbounds, relaySpecs, err = relays.prepareState(incoming)
+	}
+	if err != nil {
+		return err
+	}
 	activeInbounds := make(map[string]Inbound)
-	config, err := renderStateConfigForCore(incoming, time.Now().UnixMilli(), activeInbounds)
+	config, err := renderStateConfigForCore(coreIncoming, time.Now().UnixMilli(), activeInbounds)
 	if err != nil {
 		return err
 	}
@@ -372,18 +414,24 @@ func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredSta
 	if err = fleet.WriteJSON(transactionPath, tx); err != nil {
 		return err
 	}
+	configPath := filepath.Join(m.dataDir, "config.yaml")
 	rollback := func(cause error) error {
 		rollbackContext, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if !running {
 			_ = m.stopCore()
+		} else if err := relays.StopMismatched(oldRelaySpecs); err != nil {
+			return fmt.Errorf("apply failed: %v; rollback relay stop failed: %w", cause, err)
 		}
 		if restoreErr := n.restore(tx); restoreErr != nil {
 			return fmt.Errorf("apply failed: %v; rollback failed: %w", cause, restoreErr)
 		}
 		if running {
-			if reloadErr := n.reload(rollbackContext, filepath.Join(m.dataDir, "config.yaml")); reloadErr != nil {
+			if reloadErr := n.reload(rollbackContext, configPath); reloadErr != nil {
 				return fmt.Errorf("apply failed: %v; rollback reload failed: %w", cause, reloadErr)
+			}
+			if relayErr := relays.Apply(oldRelaySpecs); relayErr != nil {
+				return fmt.Errorf("apply failed: %v; rollback relay restore failed: %w", cause, relayErr)
 			}
 			m.mu.Lock()
 			if m.runningLocked() {
@@ -402,13 +450,21 @@ func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredSta
 	if err = fleet.WriteJSON(filepath.Join(m.dataDir, "applied-state.json.previous"), tx); err != nil {
 		return rollback(err)
 	}
-	if err = fleet.WriteFile(filepath.Join(m.dataDir, "config.yaml"), config, 0600); err != nil {
+	if err = fleet.WriteFile(configPath, config, 0600); err != nil {
 		return rollback(err)
 	}
 	if running {
-		if err = n.reload(ctx, filepath.Join(m.dataDir, "config.yaml")); err != nil {
+		if err = relays.StopMismatched(relaySpecs); err != nil {
 			return rollback(err)
 		}
+		if err = n.reload(ctx, configPath); err != nil {
+			return rollback(err)
+		}
+		if err = relays.Apply(relaySpecs); err != nil {
+			return rollback(err)
+		}
+	} else if stopped {
+		_ = relays.StopAll()
 	}
 	if err = n.sidecars.Apply(desired.Sidecars); err != nil {
 		return rollback(err)
@@ -572,6 +628,7 @@ func (n *nodeRuntime) Execute(ctx context.Context, t fleet.Task) (json.RawMessag
 		case "start", "stop", "restart":
 			n.mu.Lock()
 			defer n.mu.Unlock()
+			n.ensureRelayManagerLocked()
 			if err := n.manager.controlCore(p.Action); err != nil {
 				return nil, err
 			}
@@ -743,6 +800,13 @@ func (n *nodeRuntime) Execute(ctx context.Context, t fleet.Task) (json.RawMessag
 func (n *nodeRuntime) WipeProcesses(context.Context) error {
 	n.manager.HaltRuntime()
 	n.mu.Lock()
+	if n.relays != nil {
+		n.manager.mu.Lock()
+		if n.manager.relays == nil {
+			n.manager.relays = n.relays
+		}
+		n.manager.mu.Unlock()
+	}
 	n.cleared = true
 	n.applied = nil
 	n.mu.Unlock()
