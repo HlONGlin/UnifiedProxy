@@ -114,9 +114,9 @@ func Sign(identity Identity, sender, audience string, payload any) (Envelope, er
 }
 
 type ReplayGuard struct {
-	File string
-	mu   sync.Mutex
-	seen map[string]int64
+	mu        sync.Mutex
+	seen      map[string]int64
+	lastPrune int64
 }
 
 func (g *ReplayGuard) Verify(e Envelope, public, sender, audience string, now time.Time) error {
@@ -137,36 +137,25 @@ func (g *ReplayGuard) Verify(e Envelope, public, sender, audience string, now ti
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.seen == nil {
-		loaded := map[string]int64{}
-		if g.File != "" {
-			if err := ReadJSON(g.File, &loaded); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("load replay cache: %w", err)
+		g.seen = make(map[string]int64)
+	}
+	cutoff := now.Unix() - 600
+	if now.Unix()-g.lastPrune >= 15 || len(g.seen) >= 90000 {
+		for k, v := range g.seen {
+			if v < cutoff {
+				delete(g.seen, k)
 			}
 		}
-		if loaded == nil {
-			return errors.New("invalid replay cache")
-		}
-		g.seen = loaded
-	}
-	for k, v := range g.seen {
-		if v < now.Unix()-600 {
-			delete(g.seen, k)
-		}
+		g.lastPrune = now.Unix()
 	}
 	k := sender + ":" + e.Nonce
-	if _, exists := g.seen[k]; exists {
+	if ts, exists := g.seen[k]; exists && ts >= cutoff {
 		return errors.New("replayed message")
 	}
 	if len(g.seen) >= 100000 {
 		return errors.New("replay cache full")
 	}
 	g.seen[k] = e.Timestamp
-	if g.File != "" {
-		if err := WriteJSON(g.File, g.seen); err != nil {
-			delete(g.seen, k)
-			return fmt.Errorf("persist replay protection: %w", err)
-		}
-	}
 	return nil
 }
 

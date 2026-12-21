@@ -167,7 +167,7 @@ func (a *App) handleConfigDraft(w http.ResponseWriter, r *http.Request) {
 	if a.nodeRuntime != nil {
 		a.nodeRuntime.mu.Lock()
 		defer a.nodeRuntime.mu.Unlock()
-		if a.attachedWithoutBreakGlass() && !a.localUnmanagedDraft(input) {
+		if a.managedAgentAttached() && !a.localUnmanagedDraft(input) {
 			writeJSON(w, http.StatusConflict, apiResponse{Message: managedNodeReadOnly})
 			return
 		}
@@ -372,7 +372,40 @@ func (m *CoreManager) applyConfigDraft(ctx context.Context, input configDraft) e
 	if err = m.validateDraftYAML(ctx, next.Settings.CorePath, config); err != nil {
 		return err
 	}
+	running := m.runningLocked() && !m.remote
+	if running && (len(wgOnly(before).Inbounds) > 0 || len(wgOnly(next).Inbounds) > 0) {
+		// Prevent a traffic snapshot being overwritten by the staged state while
+		// the manager lock is released for socket operations.
+		wasApplying := m.fleetApplying
+		m.fleetApplying = true
+		defer func() { m.fleetApplying = wasApplying }()
+
+		wg := m.ensureWGLocked()
+		prior, desired := wgOnly(before), wgOnly(next)
+		m.mu.Unlock()
+		err = wg.Apply(desired)
+		m.mu.Lock()
+		if err != nil || !m.runningLocked() {
+			alive := m.runningLocked()
+			m.mu.Unlock()
+			if alive {
+				err = errors.Join(err, wg.Apply(prior))
+			} else {
+				wg.StopAll()
+				err = errors.New("Mihomo exited during apply")
+			}
+			m.mu.Lock()
+			return err
+		}
+	}
 	if err = m.saveDraftFilesLocked(ctx, before, next, config); err != nil {
+		if running && m.wg != nil {
+			prior := wgOnly(before)
+			wg := m.wg
+			m.mu.Unlock()
+			err = errors.Join(err, wg.Apply(prior))
+			m.mu.Lock()
+		}
 		return err
 	}
 	if m.runningLocked() {

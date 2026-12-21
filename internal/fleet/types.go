@@ -25,7 +25,7 @@ type Heartbeat struct {
 
 var ErrUpgradePending = errors.New("verified upgrade is awaiting restart and health verification")
 
-var TaskKinds = []string{"apply-state", "collect-status", "test-egress", "kernel-switch", "geo-update", "cert-issue", "cert-renew", "cert-bind", "cert-delete", "cert-update", "cert-credentials", "cert-credentials-manage", "agent-upgrade", "purge", "core-control", "traffic-reset", "vpngate-install", "vpngate-reconnect", "outbound-delay", "validate-state"}
+var TaskKinds = []string{"apply-state", "collect-status", "test-egress", "kernel-switch", "geo-update", "cert-issue", "cert-renew", "cert-bind", "cert-delete", "cert-update", "cert-credentials", "cert-credentials-manage", "agent-upgrade", "core-control", "traffic-reset", "vpngate-install", "vpngate-reconnect", "outbound-delay", "validate-state"}
 
 type DesiredState struct {
 	NodeID       string          `json:"nodeId"`

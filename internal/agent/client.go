@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hlonglin/unifiedproxy/internal/fleet"
@@ -71,9 +72,27 @@ func newHTTPClient() *http.Client {
 }
 
 type Client struct {
-	Config Config
-	HTTP   *http.Client
-	replay fleet.ReplayGuard
+	Config      Config
+	HTTP        *http.Client
+	defaultOnce sync.Once
+	defaultHTTP *http.Client
+	replay      fleet.ReplayGuard
+}
+
+type httpStatusError struct {
+	Code int
+}
+
+func (e httpStatusError) Error() string {
+	return fmt.Sprintf("control returned HTTP %d", e.Code)
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	c.defaultOnce.Do(func() { c.defaultHTTP = newHTTPClient() })
+	return c.defaultHTTP
 }
 
 func (c *Client) request(ctx context.Context, path, sender string, payload, out any) error {
@@ -90,17 +109,13 @@ func (c *Client) request(ctx context.Context, path, sender string, payload, out 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	hc := c.HTTP
-	if hc == nil {
-		hc = newHTTPClient()
-	}
-	res, err := hc.Do(req)
+	res, err := c.httpClient().Do(req)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return fmt.Errorf("control returned HTTP %d", res.StatusCode)
+		return httpStatusError{Code: res.StatusCode}
 	}
 	b, err = io.ReadAll(io.LimitReader(res.Body, fleet.MaxMessage+1))
 	if err != nil {
@@ -118,16 +133,13 @@ func (c *Client) request(ctx context.Context, path, sender string, payload, out 
 	}
 	var marker struct {
 		Error string `json:"error"`
-		Wipe  bool   `json:"wipe"`
 	}
-	if json.Unmarshal(response.Payload, &marker) == nil && marker.Error == "access-revoked" && marker.Wipe {
+	if json.Unmarshal(response.Payload, &marker) == nil && marker.Error == "access-revoked" {
 		return ErrAccessRevoked
 	}
 	return json.Unmarshal(response.Payload, out)
 }
 
-// ErrAccessRevoked means the controller signed a revocation telling this node to
-// stop proxy processes and delete its data directory.
 var ErrAccessRevoked = errors.New("fleet access revoked")
 
 func Enroll(ctx context.Context, dir, url, key, token, name string) (Config, error) {

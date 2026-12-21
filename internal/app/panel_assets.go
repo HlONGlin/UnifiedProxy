@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,11 +14,33 @@ import (
 )
 
 type panelAsset struct {
-	data    []byte
-	version string
+	data     []byte
+	gzipData []byte
+	version  string
 }
 
 var panelAssets sync.Map
+
+func precompressAsset(data []byte) []byte {
+	if len(data) < minGzipBytes {
+		return nil
+	}
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.DefaultCompression)
+	if err != nil {
+		return nil
+	}
+	if _, err := gw.Write(data); err != nil {
+		return nil
+	}
+	if err := gw.Close(); err != nil {
+		return nil
+	}
+	if buf.Len() >= len(data) {
+		return nil
+	}
+	return buf.Bytes()
+}
 
 func embeddedPanelAsset(name string) (*panelAsset, bool) {
 	if cached, ok := panelAssets.Load(name); ok {
@@ -27,7 +50,11 @@ func embeddedPanelAsset(name string) (*panelAsset, bool) {
 	if err != nil {
 		return nil, false
 	}
-	asset, _ := panelAssets.LoadOrStore(name, &panelAsset{data, panelAssetVersion(data)})
+	asset, _ := panelAssets.LoadOrStore(name, &panelAsset{
+		data:     data,
+		gzipData: precompressAsset(data),
+		version:  panelAssetVersion(data),
+	})
 	return asset.(*panelAsset), true
 }
 
@@ -97,22 +124,33 @@ func (a *App) servePanelAsset(w http.ResponseWriter, r *http.Request, name, cont
 		a.serveEmbedded(w, name, contentType)
 		return
 	}
-	data, etag := asset.data, asset.version
+	data, gzData, etag := asset.data, asset.gzipData, asset.version
 	if language := r.URL.Query().Get("lang"); name == "web/i18n-locales.js" && language != "" {
 		data, ok = panelLocales()[language]
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
+		gzData = nil
 		contentType = "application/json; charset=utf-8"
 		etag += "-" + language
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("ETag", `W/"`+etag+`"`)
 	if r.URL.Query().Get("v") == asset.version {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
+	if len(gzData) > 0 || name == "web/i18n-locales.js" {
+		addVaryHeader(w.Header(), "Accept-Encoding")
+	}
+	if len(gzData) > 0 && acceptsGzip(r) && isCompressibleContentType(contentType) {
+		w.Header().Set("Content-Encoding", "gzip")
+		addVaryHeader(w.Header(), "Accept-Encoding")
+		w.Header().Set("ETag", `W/"`+etag+`-gz"`)
+		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(gzData))
+		return
+	}
+	w.Header().Set("ETag", `W/"`+etag+`"`)
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 }

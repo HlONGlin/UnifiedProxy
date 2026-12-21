@@ -19,7 +19,7 @@ import (
 // in a second process would race the server's in-memory state.
 func runFleetAdminCLI(args []string) error {
 	if len(args) < 2 {
-		return errors.New("usage: control fleet nodes|token|revoke|publish|tasks|task|batch|import|backup|restore|subscriptions|audit|update; control ssl list|issue|renew|import|bind [--url PANEL_URL --username USER --password-stdin --json FILE]")
+		return errors.New("usage: control fleet nodes|token|revoke|publish|tasks|task|batch|import|subscriptions|update; control ssl list|issue|renew|import|bind [--url PANEL_URL --username USER --password-stdin --json FILE]")
 	}
 	group, action := args[0], args[1]
 	fs := flag.NewFlagSet(group+" "+action, flag.ContinueOnError)
@@ -131,7 +131,7 @@ func runFleetAdminCLI(args []string) error {
 			method = "POST"
 			path += "/nodes/" + *nodeID + "/" + action
 			body = []byte("{}")
-		case "tasks", "subscriptions", "audit":
+		case "tasks", "subscriptions":
 			path += "/" + action
 		case "task":
 			method = "POST"
@@ -142,17 +142,6 @@ func runFleetAdminCLI(args []string) error {
 		case "import":
 			method = "POST"
 			path += "/import/merit"
-		case "backup":
-			path += "/backup"
-		case "restore":
-			method = "POST"
-			path += "/backup"
-			if body != nil {
-				body, err = json.Marshal(map[string]any{"action": "restore", "backup": json.RawMessage(body)})
-				if err != nil {
-					return err
-				}
-			}
 		default:
 			return errors.New("unknown fleet command")
 		}

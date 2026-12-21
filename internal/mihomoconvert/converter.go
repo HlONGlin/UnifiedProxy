@@ -32,6 +32,13 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error) {
 
 		scheme = strings.ToLower(scheme)
 		switch scheme {
+		case "wireguard", "wg":
+			p, err := WireGuard(line)
+			if err != nil {
+				continue
+			}
+			p["name"] = uniqueName(names, p["name"].(string))
+			proxies = append(proxies, p)
 		case "hysteria":
 			urlHysteria, err := url.Parse(line)
 			if err != nil {

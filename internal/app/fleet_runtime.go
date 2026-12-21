@@ -18,19 +18,30 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hlonglin/unifiedproxy/internal/agent"
 	"github.com/hlonglin/unifiedproxy/internal/fleet"
 )
 
+const (
+	statusDetailsLogLimit             = 64
+	statusDetailsLogLineBytes         = 512
+	statusDetailsLogBudgetBytes       = 18 << 10
+	statusDetailsConnectionLimit      = 48
+	statusDetailsConnectionBudgetByte = 20 << 10
+	statusDetailsHistoryPoints        = 30
+	statusDetailsBudgetBytes          = 64 << 10
+)
+
 type nodeRuntime struct {
 	manager       *CoreManager
+	wg            *wireguardManager
 	relays        *rateLimitRelayManager
 	mu            sync.Mutex
 	applied       *fleet.DesiredState
 	sidecars      *agent.Sidecars
 	sidecarError  string
-	cleared       bool
 	certificateMu sync.Mutex
 }
 type applyTransaction struct {
@@ -47,6 +58,12 @@ func copyState(s State) State {
 }
 
 func (n *nodeRuntime) ensureRelayManagerLocked() *rateLimitRelayManager {
+	n.manager.mu.Lock()
+	if n.manager.wg == nil {
+		n.manager.wg = n.wg
+	}
+	n.wg = n.manager.ensureWGLocked()
+	n.manager.mu.Unlock()
 	if n.relays != nil {
 		n.manager.mu.Lock()
 		if n.manager.relays == nil {
@@ -117,17 +134,12 @@ func (n *nodeRuntime) Snapshot() fleet.Status {
 	stats.PanelUptime = uint64(time.Since(m.panelStarted).Seconds())
 	history := map[string][]cpuSample{}
 	for _, bucket := range []int{2, 30, 60, 120, 180, 300} {
-		history[fmt.Sprint(bucket)] = aggregateCPUSHistory(bucket, 60)
+		history[fmt.Sprint(bucket)] = aggregateCPUSHistory(bucket, statusDetailsHistoryPoints)
 	}
-	// Bound heartbeat details independently of configured log buffer size.
-	if len(logs) > 300 {
-		logs = logs[len(logs)-300:]
-	}
-	for i, line := range logs {
-		if len(line) > 2048 {
-			logs[i] = line[:2048]
-		}
-	}
+	// Bound heartbeat details independently of configured log buffer size and
+	// child memory pressure. The panel still receives the latest usable logs,
+	// connections and CPU history without multi-hundred-KiB heartbeats.
+	logs = boundedStatusLogs(logs)
 	details := map[string]any{"system": stats, "coreVersion": m.coreVersion(), "platform": runtime.GOOS, "startedAt": started, "logs": logs, "cpuHistory": history, "totals": totals, "outboundTraffic": outboundTraffic, "vpngate": makeVPNGateView(m), "sidecars": sidecarStatus, "managedCertificates": managedCertificates, "cloudflareCredentialsConfigured": len(dnsCredentials) > 0, "cloudflareCredentials": dnsCredentials}
 	if status.Running {
 		if traffic, err := m.coreGet("/traffic"); err == nil {
@@ -136,25 +148,141 @@ func (n *nodeRuntime) Snapshot() fleet.Status {
 		if connections, err := m.coreGet("/connections"); err == nil {
 			applyConnectionStats(&stats, connections)
 			details["system"] = stats
-			if snapshot, ok := connections.(map[string]any); ok {
-				if items, ok := snapshot["connections"].([]any); ok && len(items) > 200 {
-					snapshot["connections"] = items[:200]
-					snapshot["truncated"] = true
-				}
-			}
-			if encoded, err := json.Marshal(connections); err == nil && len(encoded) < 512<<10 {
-				details["connections"] = connections
+			if snapshot, ok := boundedConnectionSnapshot(connections); ok {
+				details["connections"] = snapshot
 			}
 		}
 	}
-	status.Details, _ = json.Marshal(details)
+	status.Details = compactStatusDetails(details)
 	return status
+}
+
+func truncateStatusLogLine(line string, maxBytes int) string {
+	line = strings.TrimRight(line, "\r\n")
+	if maxBytes <= 0 || len(line) <= maxBytes {
+		return line
+	}
+	line = line[:maxBytes]
+	for len(line) > 0 && !utf8.ValidString(line) {
+		line = line[:len(line)-1]
+	}
+	return line
+}
+
+func boundedStatusLogs(lines []string) []string {
+	if len(lines) == 0 {
+		return []string{}
+	}
+	start := len(lines) - statusDetailsLogLimit
+	if start < 0 {
+		start = 0
+	}
+	kept := make([]string, 0, len(lines)-start)
+	total := 0
+	for index := len(lines) - 1; index >= start; index-- {
+		line := truncateStatusLogLine(lines[index], statusDetailsLogLineBytes)
+		size := len(line) + 2
+		if len(kept) > 0 && total+size > statusDetailsLogBudgetBytes {
+			break
+		}
+		kept = append(kept, line)
+		total += size
+	}
+	for left, right := 0, len(kept)-1; left < right; left, right = left+1, right-1 {
+		kept[left], kept[right] = kept[right], kept[left]
+	}
+	return kept
+}
+
+func boundedConnectionSnapshot(value any) (map[string]any, bool) {
+	snapshot, ok := value.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	copied := make(map[string]any, len(snapshot))
+	for key, item := range snapshot {
+		copied[key] = item
+	}
+	items, hasConnections := snapshot["connections"].([]any)
+	if !hasConnections {
+		return copied, true
+	}
+	truncated := false
+	if len(items) > statusDetailsConnectionLimit {
+		items = items[:statusDetailsConnectionLimit]
+		truncated = true
+	}
+	for {
+		copied["connections"] = items
+		if truncated {
+			copied["truncated"] = true
+		} else {
+			delete(copied, "truncated")
+		}
+		encoded, err := json.Marshal(copied)
+		if err != nil || len(encoded) <= statusDetailsConnectionBudgetByte {
+			return copied, true
+		}
+		if len(items) == 0 {
+			delete(copied, "connections")
+			copied["truncated"] = true
+			return copied, true
+		}
+		items = items[:len(items)/2]
+		truncated = true
+	}
+}
+
+func compactStatusDetails(details map[string]any) []byte {
+	encoded, err := json.Marshal(details)
+	if err != nil {
+		return []byte("{}")
+	}
+	for len(encoded) > statusDetailsBudgetBytes {
+		changed := false
+		if logs, ok := details["logs"].([]string); ok && len(logs) > 0 {
+			if len(logs) == 1 {
+				details["logs"] = []string{}
+			} else {
+				details["logs"] = append([]string(nil), logs[len(logs)-len(logs)/2:]...)
+			}
+			changed = true
+		}
+		if !changed {
+			if snapshot, ok := details["connections"].(map[string]any); ok {
+				if items, ok := snapshot["connections"].([]any); ok && len(items) > 0 {
+					if len(items) == 1 {
+						snapshot["connections"] = []any{}
+					} else {
+						snapshot["connections"] = items[:len(items)/2]
+					}
+					snapshot["truncated"] = true
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			for _, key := range []string{"cpuHistory", "vpngate", "sidecars"} {
+				if _, exists := details[key]; exists {
+					delete(details, key)
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+		encoded, _ = json.Marshal(details)
+	}
+	return encoded
 }
 
 func (n *nodeRuntime) recover() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	relays := n.ensureRelayManagerLocked()
+	n.wg.StopAll()
 	if err := relays.StopAll(); err != nil {
 		return fmt.Errorf("stop stale rate limit relays: %w", err)
 	}
@@ -222,13 +350,7 @@ func (n *nodeRuntime) Apply(ctx context.Context, desired fleet.DesiredState) err
 func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredState, validateOnly bool) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.cleared {
-		return errors.New("node access revoked")
-	}
 	m := n.manager
-	if _, err := os.Stat(filepath.Join(m.dataDir, "break-glass")); err == nil {
-		return errors.New("node is in break-glass mode")
-	}
 	if err := desired.Validate(); err != nil {
 		return err
 	}
@@ -297,6 +419,7 @@ func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredSta
 	// Local panel credentials, API secret, executable paths and runtime counters
 	// are node-owned. They never come from a controller's filesystem.
 	m.mu.Lock()
+	m.collectWGLocked()
 	m.fleetApplying = true
 	old := copyState(m.state)
 	running := m.runningLocked()
@@ -332,6 +455,11 @@ func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredSta
 	incoming.Settings.LogLevel = policy.Settings.LogLevel
 	for i := range incoming.Inbounds {
 		in := &incoming.Inbounds[i]
+		if in.Type == "wireguard" {
+			if err = normalizeWG(in); err != nil {
+				return err
+			}
+		}
 		for _, prev := range old.Inbounds {
 			if in.ID == prev.ID {
 				in.Traffic = prev.Traffic
@@ -427,8 +555,12 @@ func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredSta
 			return fmt.Errorf("apply failed: %v; rollback failed: %w", cause, restoreErr)
 		}
 		if running {
+			n.wg.StopMismatched(old)
 			if reloadErr := n.reload(rollbackContext, configPath); reloadErr != nil {
 				return fmt.Errorf("apply failed: %v; rollback reload failed: %w", cause, reloadErr)
+			}
+			if wgErr := n.wg.Apply(old); wgErr != nil {
+				return fmt.Errorf("apply failed: %v; restore WireGuard: %w", cause, wgErr)
 			}
 			if relayErr := relays.Apply(oldRelaySpecs); relayErr != nil {
 				return fmt.Errorf("apply failed: %v; rollback relay restore failed: %w", cause, relayErr)
@@ -457,13 +589,18 @@ func (n *nodeRuntime) applyDesired(ctx context.Context, desired fleet.DesiredSta
 		if err = relays.StopMismatched(relaySpecs); err != nil {
 			return rollback(err)
 		}
+		n.wg.StopMismatched(incoming)
 		if err = n.reload(ctx, configPath); err != nil {
+			return rollback(err)
+		}
+		if err = n.wg.Apply(incoming); err != nil {
 			return rollback(err)
 		}
 		if err = relays.Apply(relaySpecs); err != nil {
 			return rollback(err)
 		}
 	} else if stopped {
+		n.wg.StopAll()
 		_ = relays.StopAll()
 	}
 	if err = n.sidecars.Apply(desired.Sidecars); err != nil {
@@ -514,14 +651,7 @@ func (n *nodeRuntime) supervise(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if _, err := os.Stat(filepath.Join(n.manager.dataDir, "break-glass")); err == nil {
-			continue
-		}
 		n.mu.Lock()
-		if n.cleared {
-			n.mu.Unlock()
-			continue
-		}
 		if n.applied != nil {
 			job, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			err := n.sidecars.Provision(job, n.applied.Sidecars)
@@ -601,11 +731,6 @@ func (n *nodeRuntime) healthy(ctx context.Context) error {
 	return errors.New("Mihomo health check failed")
 }
 func (n *nodeRuntime) Execute(ctx context.Context, t fleet.Task) (json.RawMessage, error) {
-	if t.Kind != "collect-status" && t.Kind != "test-egress" && t.Kind != "outbound-delay" {
-		if _, err := os.Stat(filepath.Join(n.manager.dataDir, "break-glass")); err == nil {
-			return nil, errors.New("node is in break-glass mode")
-		}
-	}
 	switch t.Kind {
 	case "validate-state":
 		var desired fleet.DesiredState
@@ -787,34 +912,9 @@ func (n *nodeRuntime) Execute(ctx context.Context, t fleet.Task) (json.RawMessag
 		return nil, n.reload(ctx, filepath.Join(n.manager.dataDir, "config.yaml"))
 	case "agent-upgrade":
 		return nil, n.upgrade(ctx, t)
-	case "purge":
-		n.sidecars.Stop()
-		n.manager.stopVPNGateTasks()
-		return nil, n.manager.stopCore()
 	default:
 		return nil, fmt.Errorf("unsupported task %s", t.Kind)
 	}
-}
-
-// WipeProcesses stops Mihomo, sidecars, and VPNGate, and refuses later core starts.
-func (n *nodeRuntime) WipeProcesses(context.Context) error {
-	n.manager.HaltRuntime()
-	n.mu.Lock()
-	if n.relays != nil {
-		n.manager.mu.Lock()
-		if n.manager.relays == nil {
-			n.manager.relays = n.relays
-		}
-		n.manager.mu.Unlock()
-	}
-	n.cleared = true
-	n.applied = nil
-	n.mu.Unlock()
-	if n.sidecars != nil {
-		n.sidecars.Stop()
-	}
-	n.manager.stopVPNGateTasks()
-	return n.manager.stopCore()
 }
 
 func (n *nodeRuntime) testEgress(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {

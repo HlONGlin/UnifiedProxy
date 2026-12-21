@@ -105,6 +105,9 @@ func generateVLESSEncryption(authentication string) (vlessEncryptionPair, error)
 }
 
 func normalizeInboundSecrets(inbound *Inbound) error {
+	if inbound.Type == "wireguard" {
+		return normalizeWG(inbound)
+	}
 	if inbound == nil {
 		return nil
 	}
@@ -255,4 +258,18 @@ func (a *App) handleECHKeyPair(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, apiResponse{OK: true, Data: map[string]string{"key": key, "config": config, "serverName": serverName}})
+}
+
+func (a *App) handleWireGuardKeyPair(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Message: "method not allowed"})
+		return
+	}
+	pair, err := generateWireGuardKeyPair()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, apiResponse{Message: a.tr(err.Error())})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, apiResponse{OK: true, Data: pair})
 }

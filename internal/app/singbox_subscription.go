@@ -83,6 +83,9 @@ func singboxNodeOutbounds(snapshot subscriptionSnapshot, server string) ([]any, 
 // sub-store's sing-box producer; the unsupported cases mirror
 // subscriptionUnsupported plus the mihomo-only transports sing-box lacks.
 func singboxOutbound(inbound Inbound, client Client, server string) map[string]any {
+	if inbound.Type == "wireguard" {
+		return wgProxy(inbound, client, server, true)
+	}
 	if subscriptionUnsupported(inbound) {
 		return nil
 	}

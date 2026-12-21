@@ -128,14 +128,6 @@ func TestFleetPanelAuthenticationAndManagedWriterLock(t *testing.T) {
 	if w.Code != 409 {
 		t.Fatal("managed node writable", w.Code)
 	}
-	if err := fleet.WriteFile(filepath.Join(a.manager.dataDir, "break-glass"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	w = httptest.NewRecorder()
-	n.routes().ServeHTTP(w, fleetAuthRequest("POST", "/api/inbounds", []byte(`{}`)))
-	if w.Code == 409 {
-		t.Fatal("break-glass did not unlock writes")
-	}
 }
 
 func TestFleetEditorRoutesInboundToolsToSelectedNode(t *testing.T) {
@@ -180,7 +172,7 @@ func TestFleetEditorRoutesNodeScopedHelpers(t *testing.T) {
 	}
 }
 
-func TestFleetNativeRenderSubscriptionAndBackupRoundTrip(t *testing.T) {
+func TestFleetNativeRenderSubscription(t *testing.T) {
 	a := fleetTestApp(t)
 	f := a.fleet
 	for i, host := range []string{"one.example", "two.example", "three.example"} {
@@ -232,16 +224,6 @@ func TestFleetNativeRenderSubscriptionAndBackupRoundTrip(t *testing.T) {
 		if p["server"] == "ignored.example" {
 			t.Fatal("node address lost")
 		}
-	}
-	backup, err := a.exportFleetBackup()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = a.restoreFleetBackup(backup); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.store.Nodes()) != 3 {
-		t.Fatal("backup lost nodes")
 	}
 	other, err := control.Open(t.TempDir())
 	if err != nil {

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -90,57 +89,6 @@ func subscriptionLegacyBytes(clients []subscriptionClient) uint64 {
 }
 func (t TrafficStats) allTime() uint64 { return t.AllTimeUp + t.AllTimeDown + t.AllTimeLegacyCombined }
 
-func (a *App) importJSONBackup(w http.ResponseWriter, r *http.Request, source io.Reader) {
-	raw, err := io.ReadAll(io.LimitReader(source, (64<<20)+1))
-	if err != nil || len(raw) > 64<<20 {
-		writeJSON(w, 400, apiResponse{Message: "invalid/oversized JSON backup"})
-		return
-	}
-	var shape map[string]json.RawMessage
-	if err = json.Unmarshal(raw, &shape); err != nil {
-		writeJSON(w, 400, apiResponse{Message: err.Error()})
-		return
-	}
-	if shape["nodes"] != nil {
-		copyRequest := r.Clone(r.Context())
-		copyRequest.Body = io.NopCloser(bytes.NewReader(raw))
-		if a.fleet != nil {
-			a.handleMeritImport(w, copyRequest)
-		} else {
-			a.handleStandaloneImport(w, copyRequest)
-		}
-		return
-	}
-	if shape["fleet"] != nil && a.fleet != nil {
-		var backup fleetBackup
-		if err = json.Unmarshal(raw, &backup); err == nil {
-			if r.FormValue("replaceIdentity") != "1" {
-				a.manager.mu.Lock()
-				current := a.manager.state.Settings
-				a.manager.mu.Unlock()
-				backup.Panel.Settings.Username = current.Username
-				backup.Panel.Settings.Password = current.Password
-				backup.Panel.Settings.PanelPath = current.PanelPath
-			}
-			raw, err = json.Marshal(backup)
-		}
-		if err == nil {
-			a.fleet.mu.Lock()
-			err = a.restoreFleetBackup(raw)
-			a.fleet.mu.Unlock()
-		}
-		if err != nil {
-			writeJSON(w, 400, apiResponse{Message: err.Error()})
-		} else {
-			writeJSON(w, 200, apiResponse{OK: true, Message: "Fleet backup restored; restart control to reload auxiliary registries"})
-		}
-		return
-	}
-	writeJSON(w, 400, apiResponse{Message: "unrecognized JSON backup; use a legacy nodes store, fleet backup or UnifiedProxy ZIP v1/v2"})
-}
-
-// Only a new listener receives the historical seed. Existing listeners keep
-// their live counters, including an intentional reset to zero.
 func seedLegacyTraffic(incoming *State, old State) {
 	seen := map[string]bool{}
 	for _, in := range old.Inbounds {

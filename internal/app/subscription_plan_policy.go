@@ -16,10 +16,11 @@ import (
 // The wire model includes the effective listener settings so existing agents
 // can render them. These fields let the controller undo its own changes.
 type subscriptionInboundPolicy struct {
-	BlockedClients []string               `json:"blockedClients,omitempty"`
-	Bandwidth      *subscriptionBandwidth `json:"bandwidth,omitempty"`
-	RateLimit      *subscriptionRateLimit `json:"rateLimit,omitempty"`
-	SpeedLimit     int                    `json:"speedLimit,omitempty"`
+	PerClientRateLimit map[string]subscriptionRateLimit `json:"perClientRateLimit,omitempty"`
+	BlockedClients     []string                         `json:"blockedClients,omitempty"`
+	Bandwidth          *subscriptionBandwidth           `json:"bandwidth,omitempty"`
+	RateLimit          *subscriptionRateLimit           `json:"rateLimit,omitempty"`
+	SpeedLimit         int                              `json:"speedLimit,omitempty"`
 }
 
 type subscriptionBandwidth struct {
@@ -57,7 +58,7 @@ func clearSubscriptionPolicy(state *State) {
 }
 
 func supportsPlanSpeedLimit(inbound Inbound) bool {
-	return inbound.Native == nil && len(inbound.Clients) == 1 && supportsSubscriptionPlan(inbound)
+	return inbound.Native == nil && (inbound.Type == "wireguard" || len(inbound.Clients) == 1) && supportsSubscriptionPlan(inbound)
 }
 
 func supportsSubscriptionPlan(inbound Inbound) bool {
@@ -106,7 +107,12 @@ func applySubscriptionPolicy(id string, state *State, store subscriptionPlanStor
 			}
 			mode := plan.effectiveSpeedLimitMode()
 			policy.SpeedLimit = max(up, down)
-			if inbound.Type == "hysteria2" && up > 0 && down > 0 {
+			if inbound.Type == "wireguard" {
+				if policy.PerClientRateLimit == nil {
+					policy.PerClientRateLimit = map[string]subscriptionRateLimit{}
+				}
+				policy.PerClientRateLimit[client.ID] = subscriptionRateLimit{UpMbps: up, DownMbps: down, Mode: mode, Engine: "wireguard-native"}
+			} else if inbound.Type == "hysteria2" && up > 0 && down > 0 {
 				hysteria := &inbound.Hysteria
 				policy.Bandwidth = &subscriptionBandwidth{hysteria.Up, hysteria.Down, hysteria.IgnoreClientBandwidth}
 				policy.RateLimit = &subscriptionRateLimit{
@@ -123,7 +129,7 @@ func applySubscriptionPolicy(id string, state *State, store subscriptionPlanStor
 				}
 			}
 		}
-		if len(policy.BlockedClients) > 0 || policy.Bandwidth != nil || policy.RateLimit != nil {
+		if len(policy.BlockedClients) > 0 || policy.Bandwidth != nil || len(policy.PerClientRateLimit) > 0 || policy.RateLimit != nil {
 			if state.SubscriptionPolicy == nil {
 				state.SubscriptionPolicy = map[string]subscriptionInboundPolicy{}
 			}
@@ -238,7 +244,7 @@ func (f *fleetConsole) syncSubscriptionPolicy(node *control.Node, store subscrip
 	if maps.EqualFunc(oldPolicy, state.SubscriptionPolicy, func(left, right subscriptionInboundPolicy) bool {
 		return subscriptionBandwidthEqual(left.Bandwidth, right.Bandwidth) &&
 			subscriptionRateLimitEqual(left.RateLimit, right.RateLimit) &&
-			left.SpeedLimit == right.SpeedLimit &&
+			maps.Equal(left.PerClientRateLimit, right.PerClientRateLimit) && left.SpeedLimit == right.SpeedLimit &&
 			slices.Equal(left.BlockedClients, right.BlockedClients)
 	}) {
 		return nil

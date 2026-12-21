@@ -78,7 +78,7 @@ func runFleetCLI(args []string, role string) (bool, error) {
 		return true, errors.New("agent commands are only available in node")
 	}
 	if len(args) < 2 {
-		return true, errors.New("usage: node agent join|leave|status|relocate|break-glass|resume")
+		return true, errors.New("usage: node agent join|leave|status|relocate")
 	}
 	fs := flag.NewFlagSet("agent "+args[1], flag.ContinueOnError)
 	dir := fs.String("data-dir", "data", "data directory")
@@ -126,8 +126,7 @@ func runFleetCLI(args []string, role string) (bool, error) {
 		}
 		var applied fleet.DesiredState
 		_ = fleet.ReadJSON(filepath.Join(*dir, "applied-state.json"), &applied)
-		_, glass := os.Stat(filepath.Join(*dir, "break-glass"))
-		return true, json.NewEncoder(os.Stdout).Encode(map[string]any{"nodeId": cfg.NodeID, "controlURL": cfg.ControlURL, "controlKey": cfg.ControlKey, "revision": applied.Revision, "digest": applied.Digest, "breakGlass": glass == nil})
+		return true, json.NewEncoder(os.Stdout).Encode(map[string]any{"nodeId": cfg.NodeID, "controlURL": cfg.ControlURL, "controlKey": cfg.ControlKey, "revision": applied.Revision, "digest": applied.Digest})
 	case "leave":
 		if err := os.Remove(filepath.Join(*dir, agent.ConfigFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return true, err
@@ -136,17 +135,6 @@ func runFleetCLI(args []string, role string) (bool, error) {
 		return true, nil
 	case "relocate":
 		return true, agent.Relocate(ctx, *dir, *url)
-	case "break-glass":
-		return true, fleet.WriteFile(filepath.Join(*dir, "break-glass"), []byte(time.Now().UTC().Format(time.RFC3339)), 0600)
-	case "resume":
-		if _, err := agent.LoadConfig(*dir); err != nil {
-			return true, err
-		}
-		if err := os.Remove(filepath.Join(*dir, "break-glass")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return true, err
-		}
-		fmt.Println("Restart node to resume fleet management.")
-		return true, nil
 	default:
 		return true, errors.New("unknown agent command")
 	}
@@ -159,25 +147,15 @@ func (a *App) initializeFleet(ctx context.Context, dir string) error {
 			return err
 		}
 		a.fleet = &fleetConsole{store: store, server: &control.Server{Store: store}, dataDir: dir, editors: map[string]*App{}}
-		journalPath := filepath.Join(dir, "fleet-restore-transaction.json")
-		if data, err := os.ReadFile(journalPath); err == nil {
-			if err = a.restoreFleetBackupTransaction(data, false); err != nil {
-				return fmt.Errorf("recover interrupted restore: %w", err)
-			}
-			if err = os.Remove(journalPath); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if _, err := loadPaymentStore(dir); err != nil {
-			return fmt.Errorf("initialize payment settings: %w", err)
-		}
 		if err := a.refreshFleetSubscriptions(); err != nil {
 			log.Printf("refresh fleet subscription tokens: %v", err)
 		}
 		go a.renewFleetCertificates(ctx)
 		go a.superviseSubscriptionPlans(ctx)
+		go func() {
+			<-ctx.Done()
+			_ = store.Flush()
+		}()
 		return nil
 	}
 	if _, err := agent.LoadConfig(dir); errors.Is(err, os.ErrNotExist) {
@@ -199,10 +177,6 @@ func (a *App) initializeFleet(ctx context.Context, dir string) error {
 	a.fleetStart = func() {
 		go func() {
 			worker.Run(ctx)
-			// Exit 0 so Restart=on-failure does not bring the proxy back after a wipe.
-			if worker.RevokedLocally() {
-				os.Exit(0)
-			}
 		}()
 	}
 	go func() { <-ctx.Done(); n.sidecars.Stop() }()

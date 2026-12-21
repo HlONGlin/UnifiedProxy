@@ -2,14 +2,12 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/hlonglin/unifiedproxy/internal/control"
@@ -30,26 +27,10 @@ const subscriptionPlanPrefix = "/api/subscription-plans/"
 const subscriptionPortalPrefix = "/p/"
 
 const (
-	subscriptionPlanMaxMessages       = 50
 	subscriptionPlanMaxDailyUsageDays = 30
-	subscriptionMessageRateLimit      = 5
-	subscriptionMessageRateWindow     = time.Minute
-	subscriptionPullAuditInterval     = 30 * time.Second
-	subscriptionPortalMaxImageBytes   = 350000
 )
 
 var subscriptionPlanSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,31}$`)
-
-type subscriptionPlanSupport struct {
-	Mode           string `json:"mode,omitempty"` // "inherit" | "custom" | "disabled"
-	Title          string `json:"title,omitempty"`
-	ContactText    string `json:"contactText,omitempty"`
-	LinkURL        string `json:"linkURL,omitempty"`
-	QRText         string `json:"qrText,omitempty"`         // 前端可用 QRious 渲染的二维码文本/链接
-	QRImageDataURL string `json:"qrImageDataURL,omitempty"` // 可选图片 data:image/(png|jpeg|webp);base64,... 上限 256KB
-	Hours          string `json:"hours,omitempty"`
-	AllowMessages  bool   `json:"allowMessages,omitempty"`
-}
 
 type subscriptionPlanPortal struct {
 	PageTitle          string `json:"pageTitle,omitempty"`
@@ -58,44 +39,19 @@ type subscriptionPlanPortal struct {
 	ShowUsageChart     *bool  `json:"showUsageChart,omitempty"`
 	ShowSpeedLimit     *bool  `json:"showSpeedLimit,omitempty"`
 	ShowResetCountdown *bool  `json:"showResetCountdown,omitempty"`
-	ShowPayment        *bool  `json:"showPayment,omitempty"`
 	ShowClientGuides   *bool  `json:"showClientGuides,omitempty"`
 	CustomFooter       string `json:"customFooter,omitempty"`
 }
 
 type subscriptionPlanDefaults struct {
-	PortalPrefix string                  `json:"portalPrefix,omitempty"` // 默认 "/p/"，兼容 "/api/subscription-plans/"
-	Support      subscriptionPlanSupport `json:"support,omitempty"`
-	Portal       subscriptionPlanPortal  `json:"portal,omitempty"`
+	PortalPrefix string                 `json:"portalPrefix,omitempty"` // 默认 "/p/"，兼容 "/api/subscription-plans/"
+	Portal       subscriptionPlanPortal `json:"portal,omitempty"`
 }
 
 type subscriptionPlanDailyUsage struct {
 	Date string `json:"date"`
 	Up   uint64 `json:"up"`
 	Down uint64 `json:"down"`
-}
-
-type subscriptionPlanPullEvent struct {
-	At   string `json:"at"`
-	IP   string `json:"ip,omitempty"`
-	UA   string `json:"ua,omitempty"`
-	Path string `json:"path,omitempty"`
-	seq  uint64
-}
-
-type subscriptionPlanPullAudit struct {
-	PullCount  uint64                      `json:"pullCount,omitempty"`
-	LastPullAt string                      `json:"lastPullAt,omitempty"`
-	LastIP     string                      `json:"lastIP,omitempty"`
-	LastUA     string                      `json:"lastUA,omitempty"`
-	Recent     []subscriptionPlanPullEvent `json:"recent,omitempty"`
-}
-
-type subscriptionPlanMessage struct {
-	ID        string `json:"id"`
-	Sender    string `json:"sender"`
-	Content   string `json:"content"`
-	CreatedAt string `json:"createdAt"`
 }
 
 type subscriptionPlanMember struct {
@@ -119,7 +75,6 @@ type subscriptionPlanInput struct {
 	SpeedLimitUp   int                      `json:"speedLimitUp,omitempty"`
 	SpeedLimitDown int                      `json:"speedLimitDown,omitempty"`
 	SpeedLimitMode string                   `json:"speedLimitMode,omitempty"`
-	Support        *subscriptionPlanSupport `json:"support,omitempty"`
 	Portal         *subscriptionPlanPortal  `json:"portal,omitempty"`
 }
 
@@ -139,8 +94,6 @@ type subscriptionPlan struct {
 	LegacyCombined   uint64                              `json:"legacyCombined,omitempty"`
 	Samples          map[string]subscriptionPlanCounters `json:"samples,omitempty"`
 	DailyUsage       []subscriptionPlanDailyUsage        `json:"dailyUsage,omitempty"`
-	PullAudit        subscriptionPlanPullAudit           `json:"pullAudit,omitempty"`
-	Messages         []subscriptionPlanMessage           `json:"messages,omitempty"`
 }
 
 type subscriptionPlanStore struct {
@@ -163,33 +116,27 @@ type subscriptionPlanNode struct {
 
 type subscriptionPlanView struct {
 	subscriptionPlanInput
-	ID              string                       `json:"id"`
-	CustomerName    string                       `json:"customerName,omitempty"`
-	Tags            []string                     `json:"tags,omitempty"`
-	Slug            string                       `json:"slug,omitempty"`
-	PortalURL       string                       `json:"portalURL"`
-	PortalClashURL  string                       `json:"portalClashURL"`
-	PageURL         string                       `json:"pageURL"`
-	ClashURL        string                       `json:"clashURL"`
-	SpeedLimitUp    int                          `json:"speedLimitUp"`
-	SpeedLimitDown  int                          `json:"speedLimitDown"`
-	SpeedLimitMode  string                       `json:"speedLimitMode"`
-	NextResetAt     int64                        `json:"nextResetAt"`
-	DailyUsage      []subscriptionPlanDailyUsage `json:"dailyUsage,omitempty"`
-	PullCount       uint64                       `json:"pullCount"`
-	LastPullAt      string                       `json:"lastPullAt,omitempty"`
-	UnreadMessages  int                          `json:"unreadMessages"`
-	Messages        []subscriptionPlanMessage    `json:"messages,omitempty"`
-	Support         subscriptionPlanSupport      `json:"support"`
-	Portal          subscriptionPlanPortal       `json:"portal"`
-	SupportOverride *subscriptionPlanSupport     `json:"supportOverride,omitempty"`
-	PortalOverride  *subscriptionPlanPortal      `json:"portalOverride,omitempty"`
-	Uploaded        uint64                       `json:"uploaded"`
-	Downloaded      uint64                       `json:"downloaded"`
-	LegacyCombined  uint64                       `json:"legacyCombined"`
-	Suspended       bool                         `json:"suspended"`
-	Expired         bool                         `json:"expired"`
-	PendingNodes    int                          `json:"pendingNodes"`
+	ID             string                       `json:"id"`
+	CustomerName   string                       `json:"customerName,omitempty"`
+	Tags           []string                     `json:"tags,omitempty"`
+	Slug           string                       `json:"slug,omitempty"`
+	PortalURL      string                       `json:"portalURL"`
+	PortalClashURL string                       `json:"portalClashURL"`
+	PageURL        string                       `json:"pageURL"`
+	ClashURL       string                       `json:"clashURL"`
+	SpeedLimitUp   int                          `json:"speedLimitUp"`
+	SpeedLimitDown int                          `json:"speedLimitDown"`
+	SpeedLimitMode string                       `json:"speedLimitMode"`
+	NextResetAt    int64                        `json:"nextResetAt"`
+	DailyUsage     []subscriptionPlanDailyUsage `json:"dailyUsage,omitempty"`
+	Portal         subscriptionPlanPortal       `json:"portal"`
+	PortalOverride *subscriptionPlanPortal      `json:"portalOverride,omitempty"`
+	Uploaded       uint64                       `json:"uploaded"`
+	Downloaded     uint64                       `json:"downloaded"`
+	LegacyCombined uint64                       `json:"legacyCombined"`
+	Suspended      bool                         `json:"suspended"`
+	Expired        bool                         `json:"expired"`
+	PendingNodes   int                          `json:"pendingNodes"`
 }
 
 func loadSubscriptionPlans(dir string) (subscriptionPlanStore, error) {
@@ -229,128 +176,6 @@ func normalizeSubscriptionPortalPrefix(value string) (string, error) {
 	}
 }
 
-func configuredSubscriptionPlanSupport(support subscriptionPlanSupport) bool {
-	return support.Title != "" || support.ContactText != "" || support.LinkURL != "" ||
-		support.QRText != "" || support.QRImageDataURL != "" || support.Hours != "" || support.AllowMessages
-}
-
-func validateSubscriptionPlanSupportURL(value string) error {
-	if value == "" {
-		return nil
-	}
-	if len(value) > 2048 {
-		return errors.New("客服链接过长")
-	}
-	for _, character := range value {
-		if unicode.IsControl(character) {
-			return errors.New("客服链接包含无效控制字符")
-		}
-	}
-	parsed, err := url.Parse(value)
-	if err != nil {
-		return errors.New("客服链接无效")
-	}
-	switch strings.ToLower(parsed.Scheme) {
-	case "http", "https":
-		if parsed.Host == "" {
-			return errors.New("客服链接必须包含主机名")
-		}
-	case "mailto":
-		if parsed.Opaque == "" && parsed.Path == "" {
-			return errors.New("mailto 链接缺少收件人")
-		}
-	case "tg":
-		if !strings.HasPrefix(strings.ToLower(value), "tg://") {
-			return errors.New("tg 链接必须以 tg:// 开头")
-		}
-		if parsed.Host == "" && parsed.Path == "" && parsed.Opaque == "" {
-			return errors.New("tg 链接缺少目标")
-		}
-	default:
-		return errors.New("客服链接仅支持 http://、https://、mailto: 或 tg://")
-	}
-	return nil
-}
-
-func validateSubscriptionPlanQRImage(value string) error {
-	if value == "" {
-		return nil
-	}
-	if len(value) > subscriptionPortalMaxImageBytes {
-		return errors.New("客服二维码图片不得超过 350000 字节")
-	}
-	prefixes := []string{
-		"data:image/png;base64,",
-		"data:image/jpeg;base64,",
-		"data:image/webp;base64,",
-	}
-	matched := ""
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(value, prefix) {
-			matched = prefix
-			break
-		}
-	}
-	if matched == "" {
-		return errors.New("客服二维码图片仅支持 png、jpeg 或 webp base64 data URL")
-	}
-	payload := value[len(matched):]
-	if payload == "" || strings.ContainsAny(payload, " \t\r\n") {
-		return errors.New("客服二维码图片 base64 数据无效")
-	}
-	decoded, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil {
-		decoded, err = base64.RawStdEncoding.DecodeString(payload)
-	}
-	if err != nil || len(decoded) == 0 {
-		return errors.New("客服二维码图片 base64 数据无效")
-	}
-	return nil
-}
-
-func (support *subscriptionPlanSupport) validate(global bool) error {
-	if support == nil {
-		return nil
-	}
-	support.Mode = strings.ToLower(strings.TrimSpace(support.Mode))
-	support.Title = strings.TrimSpace(support.Title)
-	support.ContactText = strings.TrimSpace(support.ContactText)
-	support.LinkURL = strings.TrimSpace(support.LinkURL)
-	support.QRText = strings.TrimSpace(support.QRText)
-	support.QRImageDataURL = strings.TrimSpace(support.QRImageDataURL)
-	support.Hours = strings.TrimSpace(support.Hours)
-	switch support.Mode {
-	case "inherit", "custom", "disabled":
-	case "":
-		if configuredSubscriptionPlanSupport(*support) {
-			support.Mode = "custom"
-		} else if !global {
-			support.Mode = "inherit"
-		}
-	default:
-		return errors.New("客服模式仅支持 inherit、custom 或 disabled")
-	}
-	if utf8.RuneCountInString(support.Title) > 160 {
-		return errors.New("客服标题不得超过 160 个字符")
-	}
-	if utf8.RuneCountInString(support.ContactText) > 4000 {
-		return errors.New("客服说明不得超过 4000 个字符")
-	}
-	if utf8.RuneCountInString(support.Hours) > 200 {
-		return errors.New("客服时间不得超过 200 个字符")
-	}
-	if utf8.RuneCountInString(support.QRText) > 4096 {
-		return errors.New("客服二维码文本不得超过 4096 个字符")
-	}
-	if err := validateSubscriptionPlanSupportURL(support.LinkURL); err != nil {
-		return err
-	}
-	if err := validateSubscriptionPlanQRImage(support.QRImageDataURL); err != nil {
-		return err
-	}
-	return nil
-}
-
 func (portal *subscriptionPlanPortal) validate() error {
 	if portal == nil {
 		return nil
@@ -376,12 +201,6 @@ func (defaults *subscriptionPlanDefaults) validate() error {
 		return err
 	}
 	defaults.PortalPrefix = prefix
-	if err = defaults.Support.validate(true); err != nil {
-		return err
-	}
-	if defaults.Support.Mode == "" && configuredSubscriptionPlanSupport(defaults.Support) {
-		defaults.Support.Mode = "custom"
-	}
 	if err = defaults.Portal.validate(); err != nil {
 		return err
 	}
@@ -395,31 +214,6 @@ func normalizedSubscriptionPlanDefaults(defaults subscriptionPlanDefaults) subsc
 	}
 	defaults.PortalPrefix = prefix
 	return defaults
-}
-
-func effectiveSubscriptionPlanSupport(plan subscriptionPlan, defaults subscriptionPlanSupport) subscriptionPlanSupport {
-	if plan.Support == nil {
-		return effectiveDefaultSubscriptionPlanSupport(defaults)
-	}
-	switch strings.ToLower(strings.TrimSpace(plan.Support.Mode)) {
-	case "", "inherit":
-		return effectiveDefaultSubscriptionPlanSupport(defaults)
-	case "disabled":
-		return subscriptionPlanSupport{Mode: "disabled"}
-	default:
-		resolved := *plan.Support
-		resolved.Mode = "custom"
-		return resolved
-	}
-}
-
-func effectiveDefaultSubscriptionPlanSupport(defaults subscriptionPlanSupport) subscriptionPlanSupport {
-	if strings.EqualFold(strings.TrimSpace(defaults.Mode), "disabled") {
-		return subscriptionPlanSupport{Mode: "disabled"}
-	}
-	resolved := defaults
-	resolved.Mode = "inherit"
-	return resolved
 }
 
 func effectiveSubscriptionPlanPortal(plan subscriptionPlan, defaults subscriptionPlanPortal) subscriptionPlanPortal {
@@ -447,9 +241,6 @@ func effectiveSubscriptionPlanPortal(plan subscriptionPlan, defaults subscriptio
 	}
 	if plan.Portal.ShowResetCountdown != nil {
 		resolved.ShowResetCountdown = boolPointer(*plan.Portal.ShowResetCountdown)
-	}
-	if plan.Portal.ShowPayment != nil {
-		resolved.ShowPayment = boolPointer(*plan.Portal.ShowPayment)
 	}
 	if plan.Portal.ShowClientGuides != nil {
 		resolved.ShowClientGuides = boolPointer(*plan.Portal.ShowClientGuides)
@@ -550,11 +341,6 @@ func (input *subscriptionPlanInput) validate() error {
 	input.Slug = strings.TrimSpace(input.Slug)
 	if input.Slug != "" && !validSubscriptionSlug(input.Slug) {
 		return errors.New("短别名须为 2 至 32 位小写字母、数字或连字符，且不能与 16 位 Token 格式冲突")
-	}
-	if input.Support != nil {
-		if err := input.Support.validate(false); err != nil {
-			return err
-		}
 	}
 	if input.Portal != nil {
 		if err := input.Portal.validate(); err != nil {
@@ -717,19 +503,6 @@ func subscriptionPlanSpeedLimitText(up, down int, mode string) string {
 	}
 }
 
-func unreadSubscriptionPlanMessages(messages []subscriptionPlanMessage) int {
-	count := 0
-	for index := len(messages) - 1; index >= 0; index-- {
-		if messages[index].Sender == "admin" {
-			break
-		}
-		if messages[index].Sender == "customer" {
-			count++
-		}
-	}
-	return count
-}
-
 func (a *App) subscriptionPlanDefaultsSnapshot() subscriptionPlanDefaults {
 	defaults := subscriptionPlanDefaults{PortalPrefix: subscriptionPortalPrefix}
 	if a.fleet == nil {
@@ -753,9 +526,6 @@ func (a *App) subscriptionPlanViewWithDefaults(plan subscriptionPlan, r *http.Re
 	settings := a.manager.settingsSnapshot()
 	page, clash := planURLs(settings, r, plan.Token)
 	portalURL, portalClashURL := subscriptionPlanPortalURLs(settings, r, defaults, plan)
-	if a.fleet != nil {
-		plan.PullAudit = a.fleet.effectivePlanPullAudit(plan)
-	}
 	pending := map[string]bool{}
 	for _, member := range plan.Members {
 		if _, checked := pending[member.NodeID]; checked {
@@ -773,7 +543,6 @@ func (a *App) subscriptionPlanViewWithDefaults(plan subscriptionPlan, r *http.Re
 	}
 	dailyUsage := append([]subscriptionPlanDailyUsage(nil), plan.DailyUsage...)
 	sort.Slice(dailyUsage, func(i, j int) bool { return dailyUsage[i].Date < dailyUsage[j].Date })
-	messages := append([]subscriptionPlanMessage(nil), plan.Messages...)
 	return subscriptionPlanView{
 		subscriptionPlanInput: plan.subscriptionPlanInput,
 		ID:                    plan.ID,
@@ -789,13 +558,7 @@ func (a *App) subscriptionPlanViewWithDefaults(plan subscriptionPlan, r *http.Re
 		SpeedLimitMode:        plan.effectiveSpeedLimitMode(),
 		NextResetAt:           nextSubscriptionPlanReset(plan, now),
 		DailyUsage:            dailyUsage,
-		PullCount:             plan.PullAudit.PullCount,
-		LastPullAt:            plan.PullAudit.LastPullAt,
-		UnreadMessages:        unreadSubscriptionPlanMessages(messages),
-		Messages:              messages,
-		Support:               effectiveSubscriptionPlanSupport(plan, defaults.Support),
 		Portal:                effectiveSubscriptionPlanPortal(plan, defaults.Portal),
-		SupportOverride:       plan.Support,
 		PortalOverride:        plan.Portal,
 		Uploaded:              plan.Uploaded,
 		Downloaded:            plan.Downloaded,
@@ -836,7 +599,6 @@ func (a *App) handleSubscriptionPlans(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleSubscriptionPlan(w http.ResponseWriter, r *http.Request, id, action string) {
 	var input *subscriptionPlanInput
-	var replyContent string
 	switch {
 	case action == "" && (id == "" && r.Method == http.MethodPost || id != "" && r.Method == http.MethodPut):
 		input = new(subscriptionPlanInput)
@@ -844,20 +606,8 @@ func (a *App) handleSubscriptionPlan(w http.ResponseWriter, r *http.Request, id,
 			writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr("请求无效")})
 			return
 		}
-	case id != "" && action == "reply" && r.Method == http.MethodPost:
-		var body struct {
-			Content string `json:"content"`
-		}
-		if err := decodeJSON(r, &body); err != nil {
-			writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr("请求无效")})
-			return
-		}
-		replyContent = body.Content
 	case id != "" && r.Method == http.MethodPost &&
-		(action == "reset" || action == "rotate-token" || action == "messages/clear"):
-	case id != "" && action == "audit" && r.Method == http.MethodGet:
-		a.handleSubscriptionPlanAudit(w, r, id)
-		return
+		(action == "reset" || action == "rotate-token"):
 	case id != "" && action == "" && r.Method == http.MethodDelete:
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Message: "method not allowed"})
@@ -868,10 +618,6 @@ func (a *App) handleSubscriptionPlan(w http.ResponseWriter, r *http.Request, id,
 	switch action {
 	case "rotate-token":
 		plan, err = a.rotateSubscriptionPlanToken(id)
-	case "reply":
-		plan, err = a.appendAdminSubscriptionPlanMessage(id, replyContent)
-	case "messages/clear":
-		plan, err = a.clearSubscriptionPlanMessages(id)
 	default:
 		plan, err = a.updateSubscriptionPlan(id, action, input)
 	}
@@ -1020,120 +766,6 @@ func (a *App) rotateSubscriptionPlanToken(id string) (subscriptionPlan, error) {
 		return subscriptionPlan{}, err
 	}
 	return plan, nil
-}
-
-func normalizeSubscriptionPlanMessageContent(raw string) (string, error) {
-	if !utf8.ValidString(raw) {
-		return "", errors.New("留言内容编码无效")
-	}
-	content := strings.TrimSpace(raw)
-	if content == "" {
-		return "", errors.New("留言内容不能为空")
-	}
-	if utf8.RuneCountInString(content) > 500 {
-		return "", errors.New("留言内容不得超过 500 个字符")
-	}
-	if strings.ContainsAny(content, "<>") {
-		return "", errors.New("留言内容仅支持纯文本")
-	}
-	for _, character := range content {
-		if character == '\n' || character == '\r' || character == '\t' {
-			continue
-		}
-		if unicode.IsControl(character) {
-			return "", errors.New("留言内容包含无效控制字符")
-		}
-	}
-	return content, nil
-}
-
-func appendSubscriptionPlanMessage(messages []subscriptionPlanMessage, message subscriptionPlanMessage) []subscriptionPlanMessage {
-	messages = append(messages, message)
-	if len(messages) > subscriptionPlanMaxMessages {
-		messages = append([]subscriptionPlanMessage(nil), messages[len(messages)-subscriptionPlanMaxMessages:]...)
-	}
-	return messages
-}
-
-func (a *App) appendAdminSubscriptionPlanMessage(id, raw string) (subscriptionPlan, error) {
-	content, err := normalizeSubscriptionPlanMessageContent(raw)
-	if err != nil {
-		return subscriptionPlan{}, err
-	}
-	f := a.fleet
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	store, err := loadSubscriptionPlans(f.dataDir)
-	if err != nil {
-		return subscriptionPlan{}, err
-	}
-	index := slices.IndexFunc(store.Plans, func(plan subscriptionPlan) bool { return plan.ID == id })
-	if index < 0 {
-		return subscriptionPlan{}, errors.New("订阅方案不存在")
-	}
-	plan := store.Plans[index]
-	now := a.subscriptionPlanTime()
-	message := subscriptionPlanMessage{
-		ID:        fleet.ID(),
-		Sender:    "admin",
-		Content:   content,
-		CreatedAt: now.Format(time.RFC3339),
-	}
-	plan.Messages = appendSubscriptionPlanMessage(plan.Messages, message)
-	store.Plans[index] = plan
-	if err = f.saveSubscriptionPlans(store); err != nil {
-		return subscriptionPlan{}, err
-	}
-	return plan, nil
-}
-
-func (a *App) clearSubscriptionPlanMessages(id string) (subscriptionPlan, error) {
-	f := a.fleet
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	store, err := loadSubscriptionPlans(f.dataDir)
-	if err != nil {
-		return subscriptionPlan{}, err
-	}
-	index := slices.IndexFunc(store.Plans, func(plan subscriptionPlan) bool { return plan.ID == id })
-	if index < 0 {
-		return subscriptionPlan{}, errors.New("订阅方案不存在")
-	}
-	plan := store.Plans[index]
-	plan.Messages = nil
-	store.Plans[index] = plan
-	if err = f.saveSubscriptionPlans(store); err != nil {
-		return subscriptionPlan{}, err
-	}
-	return plan, nil
-}
-
-func (a *App) handleSubscriptionPlanAudit(w http.ResponseWriter, r *http.Request, id string) {
-	f := a.fleet
-	if f == nil {
-		http.NotFound(w, r)
-		return
-	}
-	f.mu.Lock()
-	store, err := loadSubscriptionPlans(f.dataDir)
-	f.mu.Unlock()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, apiResponse{Message: err.Error()})
-		return
-	}
-	index := slices.IndexFunc(store.Plans, func(plan subscriptionPlan) bool { return plan.ID == id })
-	if index < 0 {
-		writeJSON(w, http.StatusNotFound, apiResponse{Message: a.tr("订阅方案不存在")})
-		return
-	}
-	plan := store.Plans[index]
-	audit := f.effectivePlanPullAudit(plan)
-	messages := append([]subscriptionPlanMessage(nil), plan.Messages...)
-	writeJSON(w, http.StatusOK, apiResponse{OK: true, Data: map[string]any{
-		"pullAudit":      audit,
-		"messages":       messages,
-		"unreadMessages": unreadSubscriptionPlanMessages(messages),
-	}})
 }
 
 func (a *App) handleSubscriptionPlanSettings(w http.ResponseWriter, r *http.Request) {
@@ -1582,239 +1214,6 @@ func accountPlans(store *subscriptionPlanStore, nodes func(string) *control.Node
 	return changed
 }
 
-type subscriptionPlanPullPending struct {
-	Count      uint64
-	LastPullAt string
-	LastIP     string
-	LastUA     string
-	Events     []subscriptionPlanPullEvent
-	NextSeq    uint64
-	Flushing   bool
-	LastFlush  time.Time
-}
-
-type subscriptionPlanPullFlush struct {
-	Count      uint64
-	LastPullAt string
-	LastIP     string
-	LastUA     string
-	Events     []subscriptionPlanPullEvent
-	MaxSeq     uint64
-}
-
-func truncateSubscriptionPlanAuditText(value string, limit int) string {
-	if !utf8.ValidString(value) {
-		value = strings.ToValidUTF8(value, "")
-	}
-	value = strings.Map(func(character rune) rune {
-		if unicode.IsControl(character) {
-			return ' '
-		}
-		return character
-	}, value)
-	value = strings.TrimSpace(value)
-	runes := []rune(value)
-	if len(runes) > limit {
-		value = string(runes[:limit])
-	}
-	return value
-}
-
-func subscriptionPlanPullIP(r *http.Request) string {
-	address := strings.TrimSpace(r.RemoteAddr)
-	if host, _, err := net.SplitHostPort(address); err == nil {
-		address = host
-	}
-	address = strings.Trim(address, "[]")
-	return truncateSubscriptionPlanAuditText(address, 128)
-}
-
-func snapshotSubscriptionPlanPull(pending *subscriptionPlanPullPending) subscriptionPlanPullFlush {
-	batch := subscriptionPlanPullFlush{
-		Count:      pending.Count,
-		LastPullAt: pending.LastPullAt,
-		LastIP:     pending.LastIP,
-		LastUA:     pending.LastUA,
-		MaxSeq:     pending.NextSeq,
-	}
-	start := 0
-	if len(pending.Events) > 20 {
-		start = len(pending.Events) - 20
-	}
-	batch.Events = append([]subscriptionPlanPullEvent(nil), pending.Events[start:]...)
-	return batch
-}
-
-func (f *fleetConsole) flushSubscriptionPlanPulls(batches map[string]subscriptionPlanPullFlush) error {
-	if len(batches) == 0 {
-		return nil
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	store, err := loadSubscriptionPlans(f.dataDir)
-	if err != nil {
-		return err
-	}
-	changed := false
-	for id, batch := range batches {
-		index := slices.IndexFunc(store.Plans, func(plan subscriptionPlan) bool { return plan.ID == id })
-		if index < 0 {
-			continue
-		}
-		audit := &store.Plans[index].PullAudit
-		audit.PullCount += batch.Count
-		if batch.LastPullAt != "" {
-			audit.LastPullAt = batch.LastPullAt
-		}
-		audit.LastIP = batch.LastIP
-		audit.LastUA = batch.LastUA
-		for _, event := range batch.Events {
-			event.seq = 0
-			audit.Recent = append(audit.Recent, event)
-		}
-		if len(audit.Recent) > 20 {
-			audit.Recent = append([]subscriptionPlanPullEvent(nil), audit.Recent[len(audit.Recent)-20:]...)
-		}
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	return f.saveSubscriptionPlans(store)
-}
-
-func (f *fleetConsole) completeSubscriptionPlanPullFlush(batches map[string]subscriptionPlanPullFlush, flushErr error) {
-	f.pullMu.Lock()
-	defer f.pullMu.Unlock()
-	for id, batch := range batches {
-		pending := f.pullPending[id]
-		if pending == nil {
-			continue
-		}
-		pending.Flushing = false
-		if flushErr != nil {
-			continue
-		}
-		if pending.Count >= batch.Count {
-			pending.Count -= batch.Count
-		} else {
-			pending.Count = 0
-		}
-		kept := make([]subscriptionPlanPullEvent, 0, len(pending.Events))
-		for _, event := range pending.Events {
-			if event.seq > batch.MaxSeq {
-				kept = append(kept, event)
-			}
-		}
-		pending.Events = kept
-		if pending.Count == 0 && len(pending.Events) == 0 {
-			delete(f.pullPending, id)
-		}
-	}
-}
-
-func (a *App) recordSubscriptionPlanPull(planID string, r *http.Request, route string) {
-	f := a.fleet
-	if f == nil || planID == "" {
-		return
-	}
-	now := time.Now()
-	event := subscriptionPlanPullEvent{
-		At:   now.Format(time.RFC3339),
-		IP:   subscriptionPlanPullIP(r),
-		UA:   truncateSubscriptionPlanAuditText(r.UserAgent(), 256),
-		Path: route,
-	}
-	f.pullMu.Lock()
-	if f.pullPending == nil {
-		f.pullPending = map[string]*subscriptionPlanPullPending{}
-	}
-	pending := f.pullPending[planID]
-	if pending == nil {
-		pending = &subscriptionPlanPullPending{}
-		f.pullPending[planID] = pending
-	}
-	pending.Count++
-	pending.LastPullAt = event.At
-	pending.LastIP = event.IP
-	pending.LastUA = event.UA
-	pending.NextSeq++
-	event.seq = pending.NextSeq
-	pending.Events = append(pending.Events, event)
-	if len(pending.Events) > 40 {
-		pending.Events = append([]subscriptionPlanPullEvent(nil), pending.Events[len(pending.Events)-40:]...)
-	}
-	if pending.Flushing || !pending.LastFlush.IsZero() && now.Sub(pending.LastFlush) < subscriptionPullAuditInterval {
-		f.pullMu.Unlock()
-		return
-	}
-	pending.Flushing = true
-	pending.LastFlush = now
-	batch := snapshotSubscriptionPlanPull(pending)
-	f.pullMu.Unlock()
-
-	batches := map[string]subscriptionPlanPullFlush{planID: batch}
-	err := f.flushSubscriptionPlanPulls(batches)
-	f.completeSubscriptionPlanPullFlush(batches, err)
-	if err != nil {
-		log.Printf("subscription plan pull audit: %v", err)
-	}
-}
-
-func (f *fleetConsole) flushPendingSubscriptionPlanPulls() {
-	if f == nil {
-		return
-	}
-	now := time.Now()
-	batches := map[string]subscriptionPlanPullFlush{}
-	f.pullMu.Lock()
-	for id, pending := range f.pullPending {
-		if pending == nil || pending.Count == 0 || pending.Flushing {
-			continue
-		}
-		pending.Flushing = true
-		pending.LastFlush = now
-		batches[id] = snapshotSubscriptionPlanPull(pending)
-	}
-	f.pullMu.Unlock()
-	if len(batches) == 0 {
-		return
-	}
-	err := f.flushSubscriptionPlanPulls(batches)
-	f.completeSubscriptionPlanPullFlush(batches, err)
-	if err != nil {
-		log.Printf("subscription plan pull audit: %v", err)
-	}
-}
-
-func (f *fleetConsole) effectivePlanPullAudit(plan subscriptionPlan) subscriptionPlanPullAudit {
-	audit := plan.PullAudit
-	audit.Recent = append([]subscriptionPlanPullEvent(nil), plan.PullAudit.Recent...)
-	if f == nil {
-		return audit
-	}
-	f.pullMu.Lock()
-	defer f.pullMu.Unlock()
-	pending := f.pullPending[plan.ID]
-	if pending == nil {
-		return audit
-	}
-	audit.PullCount += pending.Count
-	if pending.LastPullAt != "" {
-		audit.LastPullAt = pending.LastPullAt
-	}
-	audit.LastIP = pending.LastIP
-	audit.LastUA = pending.LastUA
-	for _, event := range pending.Events {
-		event.seq = 0
-		audit.Recent = append(audit.Recent, event)
-	}
-	if len(audit.Recent) > 20 {
-		audit.Recent = append([]subscriptionPlanPullEvent(nil), audit.Recent[len(audit.Recent)-20:]...)
-	}
-	return audit
-}
-
 func (f *fleetConsole) reconcileSubscriptionPlans(now time.Time) (subscriptionPlanStore, error) {
 	store, err := loadSubscriptionPlans(f.dataDir)
 	if err != nil || len(store.Plans) == 0 && len(store.PolicyNodes) == 0 {
@@ -1847,7 +1246,6 @@ func (a *App) superviseSubscriptionPlans(ctx context.Context) {
 		if err != nil {
 			log.Printf("subscription plan accounting: %v", err)
 		}
-		a.fleet.flushPendingSubscriptionPlanPulls()
 	}
 }
 
@@ -1864,100 +1262,13 @@ func parseSubscriptionPlanPublicRequest(r *http.Request) (key, suffix string, po
 		return "", "", false, false
 	}
 	key, suffix, _ = strings.Cut(strings.TrimPrefix(path, prefix), "/")
-	if strings.Contains(suffix, "/") && !strings.HasPrefix(suffix, "payment/") {
+	if strings.Contains(suffix, "/") {
 		return "", "", false, false
 	}
 	if !validSubscriptionToken(key) && !validSubscriptionSlug(key) {
 		return "", "", false, false
 	}
 	return key, suffix, portal, true
-}
-
-func (f *fleetConsole) subscriptionMessageRateLimitedLocked(planID string, now time.Time) bool {
-	if f.messageRates == nil {
-		f.messageRates = map[string][]time.Time{}
-	}
-	cutoff := now.Add(-subscriptionMessageRateWindow)
-	timestamps := f.messageRates[planID]
-	kept := timestamps[:0]
-	for _, timestamp := range timestamps {
-		if timestamp.After(cutoff) {
-			kept = append(kept, timestamp)
-		}
-	}
-	f.messageRates[planID] = kept
-	return len(kept) >= subscriptionMessageRateLimit
-}
-
-func (f *fleetConsole) recordSubscriptionMessageLocked(planID string, now time.Time) {
-	f.messageRates[planID] = append(f.messageRates[planID], now)
-}
-
-func (a *App) handleSubscriptionPlanMessage(w http.ResponseWriter, r *http.Request, key string) {
-	var body struct {
-		Content string `json:"content"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr("请求无效")})
-		return
-	}
-	content, err := normalizeSubscriptionPlanMessageContent(body.Content)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, apiResponse{Message: a.tr(err.Error())})
-		return
-	}
-	f := a.fleet
-	f.messageMu.Lock()
-	defer f.messageMu.Unlock()
-	f.mu.Lock()
-	store, err := loadSubscriptionPlans(f.dataDir)
-	if err != nil {
-		f.mu.Unlock()
-		http.Error(w, "subscription unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	index := slices.IndexFunc(store.Plans, func(plan subscriptionPlan) bool {
-		return plan.Token == key || plan.Slug != "" && plan.Slug == key
-	})
-	if index < 0 {
-		f.mu.Unlock()
-		http.NotFound(w, r)
-		return
-	}
-	plan := store.Plans[index]
-	support := effectiveSubscriptionPlanSupport(plan, store.Defaults.Support)
-	if support.Mode == "disabled" || !support.AllowMessages {
-		f.mu.Unlock()
-		writeJSON(w, http.StatusForbidden, apiResponse{Message: "customer messages are disabled"})
-		return
-	}
-	now := a.subscriptionPlanTime()
-	if f.subscriptionMessageRateLimitedLocked(plan.ID, now) {
-		f.mu.Unlock()
-		w.Header().Set("Retry-After", strconv.Itoa(int(subscriptionMessageRateWindow.Seconds())))
-		writeJSON(w, http.StatusTooManyRequests, apiResponse{Message: "too many messages; try again later"})
-		return
-	}
-	message := subscriptionPlanMessage{
-		ID:        fleet.ID(),
-		Sender:    "customer",
-		Content:   content,
-		CreatedAt: now.Format(time.RFC3339),
-	}
-	plan.Messages = appendSubscriptionPlanMessage(plan.Messages, message)
-	store.Plans[index] = plan
-	err = f.saveSubscriptionPlans(store)
-	if err == nil {
-		f.recordSubscriptionMessageLocked(plan.ID, now)
-	}
-	f.mu.Unlock()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, apiResponse{Message: "message could not be saved"})
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(message)
 }
 
 func (a *App) handleSubscriptionPlanPublic(w http.ResponseWriter, r *http.Request) {
@@ -1970,19 +1281,6 @@ func (a *App) handleSubscriptionPlanPublic(w http.ResponseWriter, r *http.Reques
 	key, suffix, portal, ok := parseSubscriptionPlanPublicRequest(r)
 	if !ok {
 		http.NotFound(w, r)
-		return
-	}
-	if suffix == "message" {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			http.Error(w, "POST required", http.StatusMethodNotAllowed)
-			return
-		}
-		a.handleSubscriptionPlanMessage(w, r, key)
-		return
-	}
-	if strings.HasPrefix(suffix, "payment/") {
-		a.handleSubscriptionPlanPaymentPublic(w, r, key, suffix)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -2022,22 +1320,13 @@ func (a *App) handleSubscriptionPlanPublic(w http.ResponseWriter, r *http.Reques
 	}
 	plan := store.Plans[index]
 	defaults := normalizedSubscriptionPlanDefaults(store.Defaults)
-	paymentEnabled := false
-	if paymentStore, paymentErr := f.loadPaymentStoreLocked(); paymentErr == nil {
-		paymentEnabled = paymentStore.Config.Enabled
-	}
 	f.mu.Unlock()
-	route := "page"
-	if suffix != "" {
-		route = suffix
-	}
-	a.recordSubscriptionPlanPull(plan.ID, r, route)
 	server := subscriptionServerHost(r)
 	planBaseURL := subscriptionPlanPrefix + key
 	if portal {
 		planBaseURL = subscriptionPortalPrefix + key
 	}
-	snapshot := a.subscriptionPlanSnapshot(plan, settings, planBaseURL, defaults, paymentEnabled)
+	snapshot := a.subscriptionPlanSnapshot(plan, settings, planBaseURL, defaults)
 	page, clash := planURLs(settings, r, plan.Token)
 	if portal {
 		page, clash = subscriptionPlanPortalURLs(settings, r, defaults, plan)
@@ -2065,7 +1354,7 @@ func (a *App) handleSubscriptionPlanPublic(w http.ResponseWriter, r *http.Reques
 		})
 }
 
-func (a *App) subscriptionPlanSnapshot(plan subscriptionPlan, settings Settings, planBaseURL string, defaults subscriptionPlanDefaults, paymentEnabled bool) subscriptionSnapshot {
+func (a *App) subscriptionPlanSnapshot(plan subscriptionPlan, settings Settings, planBaseURL string, defaults subscriptionPlanDefaults) subscriptionSnapshot {
 	now := a.subscriptionPlanTime()
 	status := "Active"
 	switch {
@@ -2074,13 +1363,11 @@ func (a *App) subscriptionPlanSnapshot(plan subscriptionPlan, settings Settings,
 	case plan.suspended(now):
 		status = "Suspended"
 	}
-	support := effectiveSubscriptionPlanSupport(plan, defaults.Support)
 	portal := effectiveSubscriptionPlanPortal(plan, defaults.Portal)
 	showNodes := subscriptionPortalBool(portal.ShowNodes, true)
 	showUsageChart := subscriptionPortalBool(portal.ShowUsageChart, true)
 	showSpeedLimit := subscriptionPortalBool(portal.ShowSpeedLimit, true)
 	showResetCountdown := subscriptionPortalBool(portal.ShowResetCountdown, true)
-	showPayment := subscriptionPortalBool(portal.ShowPayment, true) && paymentEnabled
 	showClientGuides := subscriptionPortalBool(portal.ShowClientGuides, true)
 	nextResetAt := int64(0)
 	if showResetCountdown {
@@ -2102,17 +1389,13 @@ func (a *App) subscriptionPlanSnapshot(plan subscriptionPlan, settings Settings,
 	}
 	dailyUsage := append([]subscriptionPlanDailyUsage{}, plan.DailyUsage...)
 	sort.Slice(dailyUsage, func(i, j int) bool { return dailyUsage[i].Date < dailyUsage[j].Date })
-	messages := append([]subscriptionPlanMessage{}, plan.Messages...)
-	if len(messages) > subscriptionPlanMaxMessages {
-		messages = append([]subscriptionPlanMessage{}, messages[len(messages)-subscriptionPlanMaxMessages:]...)
-	}
 	snapshot := subscriptionSnapshot{Settings: settings, Username: plan.Name, Token: plan.Token, Plan: &subscriptionPlanSummary{
 		Up: plan.Uploaded, Down: plan.Downloaded, Legacy: plan.LegacyCombined, Total: plan.TrafficLimit, Expiry: plan.ExpiryTime, Status: status,
 		PlanBaseURL: planBaseURL, PageTitle: pageTitle, CustomerName: strings.TrimSpace(plan.CustomerName),
 		Announcement: strings.TrimSpace(portal.Announcement), CustomFooter: strings.TrimSpace(portal.CustomFooter),
-		SpeedLimitText: speedLimitText, NextResetAt: nextResetAt, DailyUsage: dailyUsage, Messages: messages,
-		Support: support, PaymentEnabled: paymentEnabled, ShowNodes: showNodes, ShowUsageChart: showUsageChart,
-		ShowSpeedLimit: showSpeedLimit, ShowResetCountdown: showResetCountdown, ShowPayment: showPayment,
+		SpeedLimitText: speedLimitText, NextResetAt: nextResetAt, DailyUsage: dailyUsage,
+		ShowNodes: showNodes, ShowUsageChart: showUsageChart,
+		ShowSpeedLimit: showSpeedLimit, ShowResetCountdown: showResetCountdown,
 		ShowClientGuides: showClientGuides,
 	}}
 	if plan.suspended(now) {

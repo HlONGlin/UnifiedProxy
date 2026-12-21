@@ -22,15 +22,11 @@ import (
 )
 
 type fleetConsole struct {
-	store        *control.Store
-	server       *control.Server
-	dataDir      string
-	mu           sync.Mutex
-	editors      map[string]*App
-	pullMu       sync.Mutex
-	pullPending  map[string]*subscriptionPlanPullPending
-	messageMu    sync.Mutex
-	messageRates map[string][]time.Time
+	store   *control.Store
+	server  *control.Server
+	dataDir string
+	mu      sync.Mutex
+	editors map[string]*App
 }
 
 func (a *App) withFleetTransport(next http.Handler) http.Handler {
@@ -102,18 +98,17 @@ func (a *App) withFleetTransport(next http.Handler) http.Handler {
 	})
 }
 
-const managedNodeReadOnly = "managed node is read-only; use agent break-glass for emergency takeover"
+const managedNodeReadOnly = "managed node is read-only"
 
-func (a *App) attachedWithoutBreakGlass() bool {
+func (a *App) managedAgentAttached() bool {
 	_, attached := os.Stat(filepath.Join(a.manager.dataDir, "agent.json"))
-	_, glass := os.Stat(filepath.Join(a.manager.dataDir, "break-glass"))
-	return attached == nil && glass != nil
+	return attached == nil
 }
 
 func (a *App) withFleetPanel(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if a.nodeRuntime != nil && strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/fleet") && r.URL.Path != "/api/config-draft" &&
-			r.Method != http.MethodGet && r.Method != http.MethodHead && !strings.HasPrefix(r.URL.Path, "/api/auth/") && a.attachedWithoutBreakGlass() {
+			r.Method != http.MethodGet && r.Method != http.MethodHead && !strings.HasPrefix(r.URL.Path, "/api/auth/") && a.managedAgentAttached() {
 			a.nodeRuntime.mu.Lock()
 			defer a.nodeRuntime.mu.Unlock()
 			if !a.localUnmanagedMutation(r) {
@@ -145,7 +140,11 @@ func (a *App) remoteRoute(path string) bool {
 	switch path {
 	case "/api/config-draft":
 		return true
-	case "/api/state", "/api/config", "/api/backup", "/api/logs/download", "/api/subscriptions/token", "/api/inbounds", "/api/inbounds/import", "/api/clients", "/api/raw-config", "/api/config/download", "/api/traffic/reset", "/api/mihomo/settings", "/api/mihomo/outbound/parse", "/api/mihomo/warp", "/api/mihomo/vpngate", "/api/core/test", "/api/core/install", "/api/geofiles/update", "/api/core/logs", "/api/import/xray":
+	case "/api/state", "/api/config", "/api/logs/download", "/api/subscriptions/token", "/api/inbounds", "/api/inbounds/import", "/api/clients", "/api/raw-config", "/api/config/download", "/api/traffic/reset", "/api/mihomo/settings", "/api/mihomo/outbound/parse", "/api/mihomo/warp", "/api/mihomo/vpngate", "/api/core/test", "/api/core/install", "/api/geofiles/update", "/api/core/logs", "/api/import/xray":
+		return true
+	case "/api/tools/wireguard-keypair":
+		return true
+	case "/api/inbounds/wireguard-conf":
 		return true
 	case "/api/tools/uuid", "/api/tools/inbound-port", "/api/tools/inbound-yaml", "/api/tools/subscription-path", "/api/tools/reality-keypair", "/api/tools/vless-encryption", "/api/tools/ech-keypair":
 		return true
@@ -317,6 +316,86 @@ func (c *captureResponse) Write(b []byte) (int, error) {
 
 func (a *App) handleRemotePanel(w http.ResponseWriter, r *http.Request, id string) {
 	f := a.fleet
+	if strings.HasPrefix(r.URL.Path, "/api/node-tasks/") {
+		a.handleRemoteNodeTask(w, r, id)
+		return
+	}
+	if r.URL.Path == "/api/state" {
+		if r.Method != http.MethodGet {
+			writeJSON(w, 405, apiResponse{})
+			return
+		}
+		f.mu.Lock()
+		editor, err := f.editor(id)
+		f.mu.Unlock()
+		if err != nil {
+			writeJSON(w, 404, apiResponse{Message: err.Error()})
+			return
+		}
+		m := editor.manager
+		m.mu.Lock()
+		state := copyState(m.state)
+		draftRevision := configDraftRevision(state)
+		m.mu.Unlock()
+		state.Settings = state.Settings.maskSecrets()
+		a.fleetSubscriptionView(&state)
+		state.LegacyMigrations = nil
+		state.WARP = nil
+		basics := effectiveMihomoBasics(state)
+		state.MihomoBasics = &basics
+		state.Traffic = TrafficTotals{}
+		n := f.store.Node(id)
+		if n == nil || n.Revoked {
+			writeJSON(w, 404, apiResponse{Message: "unknown or revoked node"})
+			return
+		}
+		for i := range state.Inbounds {
+			in := &state.Inbounds[i]
+			if u, ok := n.Status.Traffic[in.ID]; ok {
+				in.Traffic = fleetUsageStats(u)
+			}
+			state.Traffic.Up += in.Traffic.Up
+			state.Traffic.Down += in.Traffic.Down
+			state.Traffic.AllTimeUp += in.Traffic.AllTimeUp
+			state.Traffic.AllTimeDown += in.Traffic.AllTimeDown
+			state.Traffic.LegacyCombined += in.Traffic.LegacyCombined
+			state.Traffic.AllTimeLegacyCombined += in.Traffic.AllTimeLegacyCombined
+			for j := range in.Clients {
+				c := &in.Clients[j]
+				if u, ok := n.Status.Traffic[in.ID+":"+c.ID]; ok {
+					c.Traffic = fleetUsageStats(u)
+					c.LastOnline = u.LastOnline
+				}
+			}
+		}
+		var details map[string]any
+		_ = json.Unmarshal(n.Status.Details, &details)
+		if details == nil {
+			details = map[string]any{}
+		}
+		if totals, ok := details["totals"]; ok {
+			b, _ := json.Marshal(totals)
+			_ = json.Unmarshal(b, &state.Traffic)
+		}
+		if traffic, ok := details["outboundTraffic"]; ok {
+			b, _ := json.Marshal(traffic)
+			_ = json.Unmarshal(b, &state.OutboundTraffic)
+		}
+		details["state"] = state
+		details["running"] = n.Status.Running
+		details["version"] = n.Status.Version
+		details["fleetNode"] = n.ID
+		details["lastSeen"] = n.LastSeen
+		details["nodeName"] = n.Name
+		details["nodeAddress"] = n.EffectiveAddress()
+		details["online"] = n.Online(time.Now())
+		details["draftRevision"] = draftRevision
+		writeJSON(w, 200, apiResponse{OK: true, Data: details})
+		return
+	}
+	if a.remoteSnapshotResponse(w, r, id) {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	editor, err := f.editor(id)
@@ -383,71 +462,6 @@ func (a *App) handleRemotePanel(w http.ResponseWriter, r *http.Request, id strin
 		writeJSON(w, 202, apiResponse{OK: true, Data: task})
 		return
 	}
-	if r.URL.Path == "/api/state" {
-		if r.Method != http.MethodGet {
-			writeJSON(w, 405, apiResponse{})
-			return
-		}
-		m := editor.manager
-		m.mu.Lock()
-		state := copyState(m.state)
-		draftRevision := configDraftRevision(state)
-		m.mu.Unlock()
-		state.Settings = state.Settings.maskSecrets()
-		a.fleetSubscriptionView(&state)
-		state.LegacyMigrations = nil
-		state.WARP = nil
-		basics := effectiveMihomoBasics(state)
-		state.MihomoBasics = &basics
-		state.Traffic = TrafficTotals{}
-		n := f.store.Node(id)
-		for i := range state.Inbounds {
-			in := &state.Inbounds[i]
-			if u, ok := n.Status.Traffic[in.ID]; ok {
-				in.Traffic = fleetUsageStats(u)
-			}
-			state.Traffic.Up += in.Traffic.Up
-			state.Traffic.Down += in.Traffic.Down
-			state.Traffic.AllTimeUp += in.Traffic.AllTimeUp
-			state.Traffic.AllTimeDown += in.Traffic.AllTimeDown
-			state.Traffic.LegacyCombined += in.Traffic.LegacyCombined
-			state.Traffic.AllTimeLegacyCombined += in.Traffic.AllTimeLegacyCombined
-			for j := range in.Clients {
-				c := &in.Clients[j]
-				if u, ok := n.Status.Traffic[in.ID+":"+c.ID]; ok {
-					c.Traffic = fleetUsageStats(u)
-					c.LastOnline = u.LastOnline
-				}
-			}
-		}
-		var details map[string]any
-		_ = json.Unmarshal(n.Status.Details, &details)
-		if details == nil {
-			details = map[string]any{}
-		}
-		if totals, ok := details["totals"]; ok {
-			b, _ := json.Marshal(totals)
-			_ = json.Unmarshal(b, &state.Traffic)
-		}
-		if traffic, ok := details["outboundTraffic"]; ok {
-			b, _ := json.Marshal(traffic)
-			_ = json.Unmarshal(b, &state.OutboundTraffic)
-		}
-		details["state"] = state
-		details["running"] = n.Status.Running
-		details["version"] = n.Status.Version
-		details["fleetNode"] = n.ID
-		details["lastSeen"] = n.LastSeen
-		details["nodeName"] = n.Name
-		details["nodeAddress"] = n.EffectiveAddress()
-		details["online"] = n.Online(time.Now())
-		details["draftRevision"] = draftRevision
-		writeJSON(w, 200, apiResponse{OK: true, Data: details})
-		return
-	}
-	if a.remoteSnapshotResponse(w, r, id) {
-		return
-	}
 	if a.remoteTaskResponse(w, r, id, editor) {
 		return
 	}
@@ -456,7 +470,7 @@ func (a *App) handleRemotePanel(w http.ResponseWriter, r *http.Request, id strin
 		return
 	}
 	handlers := map[string]http.HandlerFunc{
-		"/api/config": editor.handleConfig, "/api/backup": editor.handleBackup,
+		"/api/config":              editor.handleConfig,
 		"/api/subscriptions/token": editor.handleSubscriptionToken,
 		"/api/inbounds":            editor.handleInbounds, "/api/inbounds/import": editor.handleInboundImport,
 		"/api/clients": editor.handleClients, "/api/raw-config": editor.handleRawConfig,
@@ -466,7 +480,16 @@ func (a *App) handleRemotePanel(w http.ResponseWriter, r *http.Request, id strin
 		"/api/tools/uuid": editor.handleNewUUID, "/api/tools/inbound-port": editor.handleAvailableInboundPort,
 		"/api/tools/inbound-yaml":      editor.handleInboundImport,
 		"/api/tools/subscription-path": editor.handleNewSubscriptionPath,
-		"/api/tools/reality-keypair":   editor.handleRealityKeyPair, "/api/tools/vless-encryption": editor.handleVLESSEncryption,
+		"/api/tools/wireguard-keypair": editor.handleWireGuardKeyPair,
+		"/api/inbounds/wireguard-conf": func(w http.ResponseWriter, r *http.Request) {
+			node := f.store.Node(id)
+			if node == nil {
+				http.NotFound(w, r)
+				return
+			}
+			editor.writeWireGuardConf(w, r, node.EffectiveAddress())
+		},
+		"/api/tools/reality-keypair": editor.handleRealityKeyPair, "/api/tools/vless-encryption": editor.handleVLESSEncryption,
 		"/api/tools/ech-keypair": editor.handleECHKeyPair,
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/mihomo/warp") {
@@ -527,10 +550,6 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 	f := a.fleet
 	path := strings.TrimPrefix(r.URL.Path, "/api/fleet")
 	path = strings.Trim(path, "/")
-	if path == "payments" || strings.HasPrefix(path, "payments/") {
-		a.handleFleetPayments(w, r, path)
-		return
-	}
 	respond := func(data any, err error) {
 		if err != nil {
 			writeJSON(w, 400, apiResponse{Message: err.Error()})
@@ -552,17 +571,40 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 405, apiResponse{Message: "GET required"})
 			return
 		}
-		nodes := f.store.Nodes()
-		views := []map[string]any{}
-		for _, n := range nodes {
-			views = append(views, map[string]any{"id": n.ID, "name": n.Name, "address": n.EffectiveAddress(), "configuredAddress": n.Address, "seenIP": n.SeenIP, "addressSource": n.AddressSource(), "revoked": n.Revoked, "online": n.Online(time.Now()), "lastSeen": n.LastSeen, "latencyMs": n.LatencyMS, "status": n.Status, "needsUpgrade": n.NeedsUpgrade, "desiredRevision": func() uint64 {
-				if n.Desired != nil {
-					return n.Desired.Revision
-				}
-				return 0
-			}()})
+		full := r.URL.Query().Get("full") == "1"
+		var nodes []*control.Node
+		var tasks []*fleet.Task
+		if full {
+			nodes = f.store.Nodes()
+			tasks = f.store.Tasks()
+		} else {
+			nodes = f.store.NodeSummaries()
+			tasks = f.store.RecentTasks(50, true)
 		}
-		respond(map[string]any{"role": "control", "publicKey": f.store.Identity.Public(), "fingerprint": fleet.Fingerprint(f.store.Identity.Public()), "nodes": views, "tasks": f.store.Tasks()}, nil)
+		now := time.Now()
+		views := make([]map[string]any, 0, len(nodes))
+		for _, n := range nodes {
+			var desiredRev uint64
+			if n.Desired != nil {
+				desiredRev = n.Desired.Revision
+			}
+			views = append(views, map[string]any{
+				"id":                n.ID,
+				"name":              n.Name,
+				"address":           n.EffectiveAddress(),
+				"configuredAddress": n.Address,
+				"seenIP":            n.SeenIP,
+				"addressSource":     n.AddressSource(),
+				"revoked":           n.Revoked,
+				"online":            n.Online(now),
+				"lastSeen":          n.LastSeen,
+				"latencyMs":         n.LatencyMS,
+				"status":            n.Status,
+				"needsUpgrade":      n.NeedsUpgrade,
+				"desiredRevision":   desiredRev,
+			})
+		}
+		respond(map[string]any{"role": "control", "publicKey": f.store.Identity.Public(), "fingerprint": fleet.Fingerprint(f.store.Identity.Public()), "nodes": views, "tasks": tasks}, nil)
 	case "tokens":
 		if r.Method != "POST" {
 			writeJSON(w, 405, apiResponse{})
@@ -592,6 +634,24 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(nil, f.store.RevokeToken(p.Token))
 	case "nodes":
+		if r.Method == http.MethodGet {
+			nodes := f.store.NodeSummaries()
+			now := time.Now()
+			list := make([]map[string]any, 0, len(nodes))
+			for _, n := range nodes {
+				list = append(list, map[string]any{
+					"id":           n.ID,
+					"name":         n.Name,
+					"address":      n.EffectiveAddress(),
+					"revoked":      n.Revoked,
+					"online":       n.Online(now),
+					"latencyMs":    n.LatencyMS,
+					"needsUpgrade": n.NeedsUpgrade,
+				})
+			}
+			respond(map[string]any{"nodes": list}, nil)
+			return
+		}
 		if r.Method == http.MethodDelete {
 			var p struct {
 				Nodes []string `json:"nodes"`
@@ -649,14 +709,6 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 		}
 		task, err := f.store.Enqueue(p.NodeID, p.Kind, p.Key, p.Payload, time.Duration(p.TTL)*time.Second)
 		respond(task, err)
-	case "audit":
-		if r.Method != "GET" {
-			writeJSON(w, 405, apiResponse{})
-			return
-		}
-		respond(f.store.Audits(), nil)
-	case "backup":
-		a.handleFleetBackup(w, r)
 	case "batch":
 		a.handleFleetBatch(w, r)
 	case "import/merit":
@@ -691,8 +743,6 @@ func (a *App) handleFleet(w http.ResponseWriter, r *http.Request) {
 				a.handleSubscriptionPlan(w, r, parts[1], "")
 			case len(parts) == 3:
 				a.handleSubscriptionPlan(w, r, parts[1], parts[2])
-			case len(parts) == 4 && parts[2] == "messages" && parts[3] == "clear":
-				a.handleSubscriptionPlan(w, r, parts[1], "messages/clear")
 			default:
 				http.NotFound(w, r)
 			}
@@ -889,15 +939,6 @@ func (a *App) handleNodeFleet(w http.ResponseWriter, r *http.Request) {
 			data["status"] = a.nodeRuntime.Snapshot()
 		}
 		writeJSON(w, 200, apiResponse{OK: true, Data: data})
-		return
-	}
-	if r.URL.Path == "/api/fleet/break-glass" && r.Method == "POST" {
-		err := fleet.WriteFile(filepath.Join(a.manager.dataDir, "break-glass"), []byte(time.Now().UTC().Format(time.RFC3339)), 0600)
-		if err != nil {
-			writeJSON(w, 500, apiResponse{Message: err.Error()})
-			return
-		}
-		writeJSON(w, 200, apiResponse{OK: true})
 		return
 	}
 	if r.URL.Path == "/api/fleet/join" && r.Method == "POST" {

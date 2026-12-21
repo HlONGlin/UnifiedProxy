@@ -22,7 +22,7 @@
   const owners = {
     connections: 'dashboard', logs: 'dashboard', subusers: 'subtemplates',
     crosssubs: 'subtemplates', peers: 'fleet', migration: 'settings',
-    backups: 'settings', 'system-core': 'settings',
+    'system-core': 'settings',
   };
   const controlBase = portal ? panelBase() : panelBase().replace(/(?:host|nodes\/[^/]+)\/$/, '');
   const state = () => typeof app === 'object' ? app.state : null;
@@ -141,7 +141,7 @@
     const groups = {
       dashboard: [['dashboard','hub.runtime'], ['connections','crumb.connections'], ['logs','crumb.logs']],
       subtemplates: [['subtemplates','crumb.subTemplates'], ['subusers','hub.subUsers'], ['crosssubs','hub.cross']],
-      settings: [['settings','hub.panelAuth'], ['system-core','hub.coreNotice'], ['migration','hub.migration'], ['backups','hub.backups']],
+      settings: [['settings','hub.panelAuth'], ['system-core','hub.coreNotice'], ['migration','hub.migration']],
       fleet: [['fleet','hub.fleetNodes'], ['peers','hub.peers']],
     };
     if (portal && fleetUI) {
@@ -152,12 +152,11 @@
         actionsHost.append(controlButton('hub.issueCertificate', () => q('#fleet-issue-name')?.focus(), 'outline-btn', 'plus'));
       }
     } else if (host) {
-      staticTabs([['mihomo','hub.globalDefaults'], ['backups','hub.backups'], ['migration','hub.migration'], ['settings','hub.accountPanel']], view, go);
+      staticTabs([['mihomo','hub.globalDefaults'], ['migration','hub.migration'], ['settings','hub.accountPanel']], view, go);
       const tools = window.UPHostFleet;
-      if (tools && ['backups','migration'].includes(view)) {
-        q(view === 'backups' ? '#backup-tools' : '#migration-tools').append(tools.element);
-        const tab = view === 'backups' ? 'backup' : 'migration';
-        if (tools.workspace.current() !== tab) tools.workspace.open(tab);
+      if (tools && view === 'migration') {
+        q('#migration-tools').append(tools.element);
+        if (tools.workspace.current() !== 'migration') tools.workspace.open('migration');
       }
     } else if (remoteNode) {
       if (currentHub === 'inbounds') place(tabsHost, q('#inbound-status-tabs'));
@@ -541,10 +540,9 @@
     }
     q('#cross-open').onclick = () => q('[data-general=cross-subscriptions]')?.click();
     for (const [container,tools] of [
-      ['#migration-tools',[['ximport.button','#overview-import'],['modal.restore','#overview-backup']]],
-      ['#backup-tools',[['modal.backupTitle','#overview-backup']]],
+      ['#migration-tools',[['ximport.button','#overview-import']]],
     ]) {
-      for (const [key,selector] of tools) q(container).append(controlButton(key,()=>q(selector)?.click()));
+      for (const [key,selector] of tools) q(container)?.append(controlButton(key,()=>q(selector)?.click()));
     }
   }
   localize();

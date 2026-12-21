@@ -100,49 +100,41 @@ func TestHeartbeatSurvivesBusyRuntimeAndStopsOnCancel(t *testing.T) {
 }
 
 func TestHeartbeatStopsAfterDetach(t *testing.T) {
-	for _, mode := range []string{"leave", "break-glass"} {
-		t.Run(mode, func(t *testing.T) {
-			s, err := control.Open(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			server := httptest.NewServer(&control.Server{Store: s})
-			defer server.Close()
-			token, _ := s.IssueToken("node", "")
-			dir := t.TempDir()
-			cfg, err := Enroll(context.Background(), dir, server.URL, s.Identity.Public(), token, "node")
-			if err != nil {
-				t.Fatal(err)
-			}
-			a, err := New(dir, &testRuntime{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan struct{})
-			go func() { defer close(done); a.heartbeatLoop(ctx, 20*time.Millisecond) }()
-			deadline := time.Now().Add(3 * time.Second)
-			for s.Node(cfg.NodeID).LastSeen.IsZero() {
-				if time.Now().After(deadline) {
-					t.Fatal("missing heartbeat")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if mode == "leave" {
-				err = os.Remove(filepath.Join(dir, ConfigFile))
-			} else {
-				err = os.WriteFile(filepath.Join(dir, "break-glass"), nil, 0600)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-done:
-			case <-time.After(3 * time.Second):
-				t.Fatal("detached heartbeat continued")
-			}
-		})
+	s, err := control.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(&control.Server{Store: s})
+	defer server.Close()
+	token, _ := s.IssueToken("node", "")
+	dir := t.TempDir()
+	cfg, err := Enroll(context.Background(), dir, server.URL, s.Identity.Public(), token, "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(dir, &testRuntime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); a.heartbeatLoop(ctx, 20*time.Millisecond, cancel) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for s.Node(cfg.NodeID).LastSeen.IsZero() {
+		if time.Now().After(deadline) {
+			t.Fatal("missing heartbeat")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	err = os.Remove(filepath.Join(dir, ConfigFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("detached heartbeat continued")
 	}
 }
 

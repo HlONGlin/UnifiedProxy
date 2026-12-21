@@ -17,7 +17,7 @@ func restrictedSessions(before, after State, now int64) map[string]map[string]bo
 	}
 	blocked := map[string]map[string]bool{}
 	for _, old := range before.Inbounds {
-		if inboundDepleted(old, now) {
+		if old.Type == "wireguard" || inboundDepleted(old, now) {
 			continue
 		}
 		in, exists := inbounds[old.ID]

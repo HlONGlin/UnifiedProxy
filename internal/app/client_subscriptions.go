@@ -1034,6 +1034,9 @@ func egernProxyEntry(proxy map[string]any) (map[string]any, bool) {
 		proxy["servername"] = proxyStr(proxy, "server")
 	}
 	fields := map[string]any{"name": proxyStr(proxy, "name"), "server": proxyStr(proxy, "server"), "port": proxyInt(proxy, "port")}
+	if proxyType == "wireguard" {
+		return proxy, true
+	}
 	egernType := proxyType
 	switch proxyType {
 	case "ss":

@@ -1,21 +1,19 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/hlonglin/unifiedproxy/internal/fleet"
 )
 
 type Server struct {
-	once   sync.Once
 	Store  *Store
 	replay fleet.ReplayGuard
 }
@@ -27,7 +25,6 @@ func jsonResponse(w http.ResponseWriter, code int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.once.Do(func() { s.replay.File = filepath.Join(filepath.Dir(s.Store.path), "fleet-replays.json") })
 	if r.Method != "POST" {
 		jsonResponse(w, 405, map[string]string{"error": "POST required"})
 		return
@@ -62,15 +59,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := s.Store.nodeIdentity(e.Sender)
-	// Verify the signature before revealing revocation. A valid signature on a
-	// revoked node gets a signed wipe instruction; bad signatures stay a generic 401
-	// so a network attacker cannot trick a node into deleting itself.
 	if n == nil || n.PublicKey == "" || s.replay.Verify(e, n.PublicKey, n.ID, audience, time.Now()) != nil {
 		jsonResponse(w, 401, map[string]string{"error": "invalid or revoked identity, expired signature, or replay"})
 		return
 	}
 	if n.Revoked {
-		s.reply(w, e, map[string]any{"error": "access-revoked", "wipe": true})
+		s.reply(w, e, map[string]any{"error": "access-revoked"})
 		return
 	}
 	switch strings.TrimPrefix(r.URL.Path, "/fleet/v1/") {
@@ -86,7 +80,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, e, map[string]bool{"ok": true})
 	case "poll":
 		var p fleet.Poll
-		if json.Unmarshal(e.Payload, &p) != nil || p.Wait != 0 {
+		if json.Unmarshal(e.Payload, &p) != nil || p.Wait < 0 || p.Wait > 25 {
 			jsonResponse(w, 400, map[string]string{"error": "invalid poll"})
 			return
 		}
@@ -95,7 +89,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		tasks, err := s.Store.Claim(n.ID, time.Now(), n.PublicKey)
+		tasks, err := s.claimOrWait(r.Context(), n.ID, n.PublicKey, p.Wait)
 		if err != nil {
 			jsonResponse(w, 401, map[string]string{"error": err.Error()})
 			return
@@ -146,6 +140,37 @@ func (s *Server) reply(w http.ResponseWriter, request fleet.Envelope, value any)
 	}
 	jsonResponse(w, 200, e)
 }
+func (s *Server) claimOrWait(ctx context.Context, id, key string, waitSec int) ([]fleet.Task, error) {
+	waitCh := s.Store.WaitChannel()
+	tasks, err := s.Store.Claim(id, time.Now(), key)
+	if err != nil || len(tasks) > 0 || waitSec <= 0 {
+		return tasks, err
+	}
+	timer := time.NewTimer(time.Duration(waitSec) * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-waitCh:
+			waitCh = s.Store.WaitChannel()
+			cur := s.Store.nodeIdentity(id)
+			if cur == nil || cur.PublicKey != key {
+				return nil, errors.New("node identity changed")
+			}
+			if cur.Revoked {
+				return []fleet.Task{}, nil
+			}
+			tasks, err = s.Store.Claim(id, time.Now(), key)
+			if err != nil || len(tasks) > 0 {
+				return tasks, err
+			}
+		case <-timer.C:
+			return []fleet.Task{}, nil
+		case <-ctx.Done():
+			return []fleet.Task{}, nil
+		}
+	}
+}
+
 func (s *Server) pollReply(w http.ResponseWriter, e fleet.Envelope, id, key string, tasks []fleet.Task) {
 	n := s.Store.nodeIdentity(id)
 	if checkIdentity(n, []string{key}) != nil {

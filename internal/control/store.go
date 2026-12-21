@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,26 +63,25 @@ type Token struct {
 	Name      string    `json:"name"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
-type Audit struct {
-	At     time.Time `json:"at"`
-	Action string    `json:"action"`
-	Target string    `json:"target"`
-}
 type diskState struct {
 	Rollouts map[string]*Rollout    `json:"rollouts,omitempty"`
 	Format   int                    `json:"format"`
 	Nodes    map[string]*Node       `json:"nodes"`
 	Tasks    map[string]*fleet.Task `json:"tasks"`
 	Tokens   map[string]Token       `json:"tokens"`
-	Audit    []Audit                `json:"audit"`
 }
 type Store struct {
-	mu       sync.Mutex
-	path     string
-	disk     diskState
-	wake     chan struct{}
-	Identity fleet.Identity
+	mu         sync.RWMutex
+	path       string
+	disk       diskState
+	wake       chan struct{}
+	Identity   fleet.Identity
+	dirty      bool
+	lastFlush  time.Time
+	flushEvery time.Duration
 }
+
+const defaultTelemetryFlushInterval = 25 * time.Second
 
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -91,11 +91,17 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{path: filepath.Join(dir, "fleet.json"), Identity: id, wake: make(chan struct{})}
+	s := &Store{
+		path:       filepath.Join(dir, "fleet.json"),
+		Identity:   id,
+		wake:       make(chan struct{}),
+		lastFlush:  time.Now(),
+		flushEvery: defaultTelemetryFlushInterval,
+	}
 	err = fleet.ReadJSON(s.path, &s.disk)
 	if errors.Is(err, os.ErrNotExist) {
 		s.disk = diskState{Format: 1, Nodes: map[string]*Node{}, Tasks: map[string]*fleet.Task{}, Tokens: map[string]Token{}}
-		err = fleet.WriteJSON(s.path, s.disk)
+		err = s.persistLocked(s.disk)
 	}
 	if err != nil {
 		return nil, err
@@ -106,32 +112,240 @@ func Open(dir string) (*Store, error) {
 	if s.disk.Rollouts == nil {
 		s.disk.Rollouts = map[string]*Rollout{}
 	}
+	if compactTasksLocked(&s.disk) {
+		s.dirty = true
+	}
 	return s, nil
 }
 
-func clone[T any](v T) T {
-	var out T
-	b, err := json.Marshal(v)
-	if err != nil {
-		panic(err)
+func cloneRaw(b json.RawMessage) json.RawMessage {
+	if b == nil {
+		return nil
 	}
-	if err = json.Unmarshal(b, &out); err != nil {
-		panic(err)
+	out := make(json.RawMessage, len(b))
+	copy(out, b)
+	return out
+}
+
+func cloneDesiredState(src *fleet.DesiredState) *fleet.DesiredState {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Model = cloneRaw(src.Model)
+	cp.Certificates = slices.Clone(src.Certificates)
+	cp.Sidecars = slices.Clone(src.Sidecars)
+	return &cp
+}
+
+func cloneStatus(src fleet.Status) fleet.Status {
+	cp := src
+	cp.Capabilities = slices.Clone(src.Capabilities)
+	cp.Traffic = maps.Clone(src.Traffic)
+	cp.Details = cloneRaw(src.Details)
+	return cp
+}
+
+// slimStatusDetails strips ephemeral high-volume runtime payloads (logs,
+// connections, cpuHistory, etc.) while keeping small metadata used by the
+// fleet console (certificate inventory and Cloudflare credential profiles).
+func slimStatusDetails(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var all map[string]json.RawMessage
+	if json.Unmarshal(raw, &all) != nil || len(all) == 0 {
+		return nil
+	}
+	kept := make(map[string]json.RawMessage, 3)
+	for _, key := range []string{"cloudflareCredentials", "cloudflareCredentialsConfigured", "managedCertificates"} {
+		if v, ok := all[key]; ok {
+			kept[key] = v
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(kept)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func cloneNode(src *Node) *Node {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Status = cloneStatus(src.Status)
+	cp.Desired = cloneDesiredState(src.Desired)
+	return &cp
+}
+
+func cloneNodeSummary(src *Node) *Node {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Status = fleet.Status{
+		PublicIP:            src.Status.PublicIP,
+		Version:             src.Status.Version,
+		Protocol:            src.Status.Protocol,
+		Capabilities:        slices.Clone(src.Status.Capabilities),
+		OS:                  src.Status.OS,
+		Arch:                src.Status.Arch,
+		Running:             src.Status.Running,
+		Revision:            src.Status.Revision,
+		Digest:              src.Status.Digest,
+		EncryptionPublicKey: src.Status.EncryptionPublicKey,
+		Traffic:             maps.Clone(src.Status.Traffic),
+		Details:             slimStatusDetails(src.Status.Details),
+		Error:               src.Status.Error,
+	}
+	if src.Desired != nil {
+		cp.Desired = &fleet.DesiredState{
+			NodeID:   src.Desired.NodeID,
+			Revision: src.Desired.Revision,
+			Digest:   src.Desired.Digest,
+			Metering: src.Desired.Metering,
+		}
+	}
+	return &cp
+}
+
+func cloneResult(src *fleet.Result) *fleet.Result {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Data = cloneRaw(src.Data)
+	return &cp
+}
+
+func cloneTask(src *fleet.Task) *fleet.Task {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Payload = cloneRaw(src.Payload)
+	cp.Result = cloneResult(src.Result)
+	return &cp
+}
+
+func cloneTaskSummary(src *fleet.Task, omitLargePayloads bool) *fleet.Task {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if cp.Encrypted || (omitLargePayloads && cp.Kind == "apply-state") {
+		cp.Payload = nil
+	} else {
+		cp.Payload = cloneRaw(src.Payload)
+	}
+	cp.Result = cloneResult(src.Result)
+	return &cp
+}
+
+func cloneRollout(src *Rollout) *Rollout {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Nodes = slices.Clone(src.Nodes)
+	cp.Tasks = slices.Clone(src.Tasks)
+	cp.Payload = cloneRaw(src.Payload)
+	return &cp
+}
+
+func cloneDiskState(src diskState) diskState {
+	out := diskState{
+		Format:   src.Format,
+		Nodes:    make(map[string]*Node, len(src.Nodes)),
+		Tasks:    make(map[string]*fleet.Task, len(src.Tasks)),
+		Tokens:   maps.Clone(src.Tokens),
+		Rollouts: make(map[string]*Rollout, len(src.Rollouts)),
+	}
+	if out.Tokens == nil {
+		out.Tokens = map[string]Token{}
+	}
+	for k, n := range src.Nodes {
+		out.Nodes[k] = cloneNode(n)
+	}
+	for k, t := range src.Tasks {
+		out.Tasks[k] = cloneTask(t)
+	}
+	for k, r := range src.Rollouts {
+		out.Rollouts[k] = cloneRollout(r)
 	}
 	return out
 }
-func (s *Store) change(fn func(*diskState) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.changeLocked(fn)
+
+// compactTasksLocked drops obsolete large apply-state payloads and caps
+// retained terminal task history so fleet.json stays lean on low-spec hosts.
+func compactTasksLocked(d *diskState) bool {
+	changed := false
+	retained := map[string]bool{}
+	for _, rollout := range d.Rollouts {
+		if rollout.Status == "canary" || rollout.Status == "running" {
+			for _, taskID := range rollout.Tasks {
+				retained[taskID] = true
+			}
+		}
+	}
+	var terminal []*fleet.Task
+	for _, task := range d.Tasks {
+		if task.Status == "pending" || task.Status == "leased" {
+			continue
+		}
+		if task.Kind == "apply-state" && len(task.Payload) > 0 {
+			n := d.Nodes[task.NodeID]
+			keepPayload := false
+			if n != nil && n.Desired != nil && !(n.Status.Revision == n.Desired.Revision && n.Status.Digest == n.Desired.Digest) {
+				if task.Status == "failed" || task.Status == "success" || task.Status == "unsupported" {
+					var desired fleet.DesiredState
+					if json.Unmarshal(task.Payload, &desired) == nil && desired.Revision == n.Desired.Revision && desired.Digest == n.Desired.Digest {
+						keepPayload = true
+					}
+				}
+			}
+			if !keepPayload {
+				task.Payload = nil
+				changed = true
+			}
+		}
+		if !retained[task.ID] {
+			terminal = append(terminal, task)
+		}
+	}
+	const maxTerminalTasks = 300
+	if len(terminal) > maxTerminalTasks {
+		sort.Slice(terminal, func(i, j int) bool { return terminal[i].CreatedAt.Before(terminal[j].CreatedAt) })
+		for _, task := range terminal[:len(terminal)-maxTerminalTasks] {
+			delete(d.Tasks, task.ID)
+			changed = true
+		}
+	}
+	return changed
 }
 
-func (s *Store) changeLocked(fn func(*diskState) error) error {
-	next := clone(s.disk)
-	if err := fn(&next); err != nil {
-		return err
+func (s *Store) persistLocked(next diskState) error {
+	diskCopy := diskState{
+		Format:   next.Format,
+		Nodes:    make(map[string]*Node, len(next.Nodes)),
+		Tasks:    next.Tasks,
+		Tokens:   next.Tokens,
+		Rollouts: next.Rollouts,
 	}
-	serialized, err := json.MarshalIndent(next, "", "  ")
+	for id, n := range next.Nodes {
+		if n == nil {
+			continue
+		}
+		cp := *n
+		cp.Status.Details = slimStatusDetails(n.Status.Details)
+		diskCopy.Nodes[id] = &cp
+	}
+	serialized, err := json.Marshal(diskCopy)
 	if err != nil {
 		return err
 	}
@@ -139,6 +353,34 @@ func (s *Store) changeLocked(fn func(*diskState) error) error {
 		return errors.New("fleet state exceeds 64 MiB limit; export and prune completed tasks")
 	}
 	if err := fleet.WriteFile(s.path, serialized, 0600); err != nil {
+		return err
+	}
+	s.dirty = false
+	s.lastFlush = time.Now()
+	return nil
+}
+
+func (s *Store) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.dirty {
+		return nil
+	}
+	return s.persistLocked(s.disk)
+}
+
+func (s *Store) change(fn func(*diskState) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changeLocked(fn)
+}
+
+func (s *Store) changeLocked(fn func(*diskState) error) error {
+	next := cloneDiskState(s.disk)
+	if err := fn(&next); err != nil {
+		return err
+	}
+	if err := s.persistLocked(next); err != nil {
 		return err
 	}
 	s.disk = next
@@ -150,14 +392,8 @@ func (s *Store) notify() {
 	close(s.wake)
 	s.wake = make(chan struct{})
 }
-func audit(d *diskState, action, target string) {
-	d.Audit = append(d.Audit, Audit{time.Now().UTC(), action, target})
-	if len(d.Audit) > 1000 {
-		d.Audit = d.Audit[len(d.Audit)-1000:]
-	}
-}
-func tokenHash(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
 
+func tokenHash(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
 func (s *Store) IssueToken(name, nodeID string) (string, error) {
 	token := fleet.ID() + fleet.ID()
 	err := s.change(func(d *diskState) error {
@@ -180,7 +416,6 @@ func (s *Store) IssueToken(name, nodeID string) (string, error) {
 		}
 		h := tokenHash(token)
 		d.Tokens[h] = Token{Hash: h, Name: name, NodeID: nodeID, ExpiresAt: time.Now().Add(15 * time.Minute)}
-		audit(d, "token-issued", nodeID)
 		return nil
 	})
 	return token, err
@@ -188,7 +423,6 @@ func (s *Store) IssueToken(name, nodeID string) (string, error) {
 func (s *Store) RevokeToken(token string) error {
 	return s.change(func(d *diskState) error {
 		delete(d.Tokens, tokenHash(token))
-		audit(d, "token-revoked", "")
 		return nil
 	})
 }
@@ -203,7 +437,6 @@ func (s *Store) RestoreNode(id string) error {
 			return errors.New("unknown node")
 		}
 		n.Revoked = false
-		audit(d, "node-restored", id)
 		return nil
 	})
 	if err == nil {
@@ -270,8 +503,7 @@ func (s *Store) Enroll(e fleet.Enrollment) (*Node, error) {
 			n.Name = id[:12]
 		}
 		delete(d.Tokens, h)
-		audit(d, "node-enrolled", id)
-		out = clone(n)
+		out = cloneNode(n)
 		return nil
 	})
 	if err == nil {
@@ -284,7 +516,7 @@ func (s *Store) AddNode(name, address string) (*Node, error) {
 		return nil, errors.New("node metadata too long")
 	}
 	n := &Node{ID: fleet.ID(), Name: name, Address: address, CreatedAt: time.Now().UTC()}
-	err := s.change(func(d *diskState) error { d.Nodes[n.ID] = clone(n); audit(d, "node-created", n.ID); return nil })
+	err := s.change(func(d *diskState) error { d.Nodes[n.ID] = cloneNode(n); return nil })
 	return n, err
 }
 func (s *Store) UpdateNode(id, name, address string) error {
@@ -298,7 +530,6 @@ func (s *Store) UpdateNode(id, name, address string) error {
 		}
 		n.Name = name
 		n.Address = address
-		audit(d, "node-updated", id)
 		return nil
 	})
 }
@@ -314,7 +545,6 @@ func (s *Store) Revoke(id string) error {
 				t.Status = "cancelled"
 			}
 		}
-		audit(d, "node-revoked", id)
 		return nil
 	})
 	if err == nil {
@@ -326,8 +556,12 @@ func (s *Store) Revoke(id string) error {
 // DeleteRevokedNodes permanently removes revoked node records and their
 // node-scoped credentials and tasks. Active rollout history is marked failed
 // and adjusted so the remaining store stays valid after deletion.
-func (s *Store) DeleteRevokedNodes(ids []string) error {
-	if len(ids) == 0 || len(ids) > 500 {
+func (s *Store) DeleteRevokedNodes(ids []string) error { return s.deleteNodes(ids, false) }
+
+// CancelImport only removes unregistered records created by the current legacy import.
+func (s *Store) CancelImport(ids []string) error { return s.deleteNodes(ids, true) }
+func (s *Store) deleteNodes(ids []string, importing bool) error {
+	if len(ids) == 0 || !importing && len(ids) > 500 {
 		return errors.New("select 1-500 revoked nodes")
 	}
 	seen := make(map[string]bool, len(ids))
@@ -343,7 +577,11 @@ func (s *Store) DeleteRevokedNodes(ids []string) error {
 			if n == nil {
 				return errors.New("unknown node")
 			}
-			if !n.Revoked {
+			if importing {
+				if n.PublicKey != "" || !strings.HasPrefix(id, "merit-") {
+					return errors.New("cannot cancel registered node")
+				}
+			} else if !n.Revoked {
 				return errors.New("revoke node access before deleting its record")
 			}
 		}
@@ -389,7 +627,6 @@ func (s *Store) DeleteRevokedNodes(ids []string) error {
 				}
 			}
 			delete(d.Nodes, id)
-			audit(d, "node-deleted", id)
 		}
 		return nil
 	})
@@ -400,16 +637,16 @@ func (s *Store) DeleteRevokedNodes(ids []string) error {
 }
 
 func (s *Store) Node(id string) *Node {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return clone(s.disk.Nodes[id])
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneNode(s.disk.Nodes[id])
 }
 
 // nodeIdentity returns only the data needed for transport authentication and
 // acknowledgments. Traffic snapshots and published models can be large.
 func (s *Store) nodeIdentity(id string) *Node {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	node := s.disk.Nodes[id]
 	if node == nil {
 		return nil
@@ -421,11 +658,24 @@ func (s *Store) nodeIdentity(id string) *Node {
 	return identity
 }
 func (s *Store) Nodes() []*Node {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]*Node, 0, len(s.disk.Nodes))
 	for _, n := range s.disk.Nodes {
-		out = append(out, clone(n))
+		out = append(out, cloneNode(n))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// NodeSummaries returns all nodes without copying bulky runtime logs/connections
+// or full desired YAML models.
+func (s *Store) NodeSummaries() []*Node {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*Node, 0, len(s.disk.Nodes))
+	for _, n := range s.disk.Nodes {
+		out = append(out, cloneNodeSummary(n))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -444,7 +694,7 @@ type SubscriptionNode struct {
 }
 
 func (s *Store) SubscriptionNodes(cachedDigests map[string]string) []SubscriptionNode {
-	s.mu.Lock()
+	s.mu.RLock()
 	now := time.Now()
 	out := make([]SubscriptionNode, 0, len(s.disk.Nodes))
 	for _, node := range s.disk.Nodes {
@@ -465,26 +715,49 @@ func (s *Store) SubscriptionNodes(cachedDigests map[string]string) []Subscriptio
 		}
 		out = append(out, view)
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
+func (s *Store) Task(id string) *fleet.Task {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t := s.disk.Tasks[id]
+	if t == nil {
+		return nil
+	}
+	return cloneTaskSummary(t, false)
+}
+
 func (s *Store) Tasks() []*fleet.Task {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]*fleet.Task, 0, len(s.disk.Tasks))
 	for _, t := range s.disk.Tasks {
-		copy := clone(t)
-		if copy.Encrypted {
-			copy.Payload = nil
-		}
-		out = append(out, copy)
+		out = append(out, cloneTaskSummary(t, false))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
 }
-func (s *Store) Audits() []Audit { s.mu.Lock(); defer s.mu.Unlock(); return clone(s.disk.Audit) }
+
+func (s *Store) RecentTasks(limit int, omitLargePayloads bool) []*fleet.Task {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	all := make([]*fleet.Task, 0, len(s.disk.Tasks))
+	for _, t := range s.disk.Tasks {
+		all = append(all, t)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].CreatedAt.Before(all[j].CreatedAt) })
+	if limit > 0 && len(all) > limit {
+		all = all[len(all)-limit:]
+	}
+	out := make([]*fleet.Task, 0, len(all))
+	for _, t := range all {
+		out = append(out, cloneTaskSummary(t, omitLargePayloads))
+	}
+	return out
+}
 
 func queue(d *diskState, id, kind, key string, payload json.RawMessage, ttl time.Duration) (*fleet.Task, error) {
 	return queueWithID(d, "", id, kind, key, payload, ttl, false)
@@ -551,7 +824,6 @@ func queueWithID(d *diskState, taskID, id, kind, key string, payload json.RawMes
 	}
 	t := &fleet.Task{ID: taskID, NodeID: id, Kind: kind, IdempotencyKey: key, Payload: payload, Encrypted: encrypted, CreatedAt: createdAt, ExpiresAt: createdAt.Add(ttl), Status: "pending"}
 	d.Tasks[t.ID] = t
-	audit(d, "task-queued:"+kind, id)
 	return t, nil
 }
 
@@ -563,7 +835,11 @@ func (s *Store) Enqueue(id, kind, key string, payload json.RawMessage, ttl time.
 		return nil, errors.New("task payload must be encrypted")
 	}
 	var out *fleet.Task
-	err := s.change(func(d *diskState) error { t, err := queue(d, id, kind, key, payload, ttl); out = clone(t); return err })
+	err := s.change(func(d *diskState) error {
+		t, err := queue(d, id, kind, key, payload, ttl)
+		out = cloneTask(t)
+		return err
+	})
 	if err == nil {
 		s.notify()
 	}
@@ -581,7 +857,7 @@ func (s *Store) EnqueueEncrypted(id, taskID, kind string, payload json.RawMessag
 	err := s.change(func(d *diskState) error {
 		task, err := queueWithID(d, taskID, id, kind, taskID, payload, ttl, true)
 		if err == nil {
-			out = clone(task)
+			out = cloneTask(task)
 		}
 		return err
 	})
@@ -600,7 +876,7 @@ func (s *Store) RetryDesired(id string, revision uint64) (*fleet.DesiredState, e
 		if n == nil || n.Revoked || n.Desired == nil || n.Desired.Revision != revision {
 			return ErrDesiredRevisionChanged
 		}
-		out = clone(n.Desired)
+		out = cloneDesiredState(n.Desired)
 		return reconcileDesired(d, id, true)
 	})
 	if err == nil {
@@ -626,7 +902,7 @@ func (s *Store) SetDesired(id string, state fleet.DesiredState) (*fleet.DesiredS
 		}
 		if n.Desired != nil {
 			if n.Desired.Digest == state.Digest {
-				out = clone(n.Desired)
+				out = cloneDesiredState(n.Desired)
 				return reconcileDesired(d, id, true)
 			}
 			state.Revision = n.Desired.Revision + 1
@@ -643,9 +919,9 @@ func (s *Store) SetDesired(id string, state fleet.DesiredState) (*fleet.DesiredS
 		if _, err = queue(d, id, "apply-state", fmt.Sprintf("state:%d:%s", state.Revision, state.Digest), payload, 24*time.Hour); err != nil {
 			return err
 		}
-		n.Desired = clone(&state)
-		out = clone(&state)
-		audit(d, "desired-state", id)
+		n.Desired = cloneDesiredState(&state)
+		out = cloneDesiredState(&state)
+		compactTasksLocked(d)
 		return nil
 	})
 	if err == nil {
@@ -706,57 +982,136 @@ func cancelEncryptedTasksForNode(d *diskState, nodeID string) {
 
 func (s *Store) UpdateStatus(id string, status fleet.Status, key ...string) error {
 	keyChanged := false
-	err := s.change(func(d *diskState) error {
-		n := d.Nodes[id]
-		if err := checkIdentity(n, key); err != nil {
+	reconciledTask := false
+	s.mu.Lock()
+	n := s.disk.Nodes[id]
+	if err := checkIdentity(n, key); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if len(status.Capabilities) > 50 || len(status.Traffic) > 50000 {
+		s.mu.Unlock()
+		return errors.New("oversized status")
+	}
+	if status.EncryptionPublicKey != "" {
+		if err := fleet.ValidateEncryptionPublicKey(status.EncryptionPublicKey); err != nil {
+			s.mu.Unlock()
 			return err
 		}
-		if len(status.Capabilities) > 50 || len(status.Traffic) > 50000 {
-			return errors.New("oversized status")
-		}
-		if status.EncryptionPublicKey != "" {
-			if err := fleet.ValidateEncryptionPublicKey(status.EncryptionPublicKey); err != nil {
+	}
+	cleanIP := fleet.PublicIP(status.PublicIP)
+	nextSeenIP := n.SeenIP
+	if cleanIP != "" {
+		nextSeenIP = cleanIP
+	}
+	effectiveEncKey := n.EncryptionPublicKey
+	if status.EncryptionPublicKey != "" {
+		effectiveEncKey = status.EncryptionPublicKey
+	}
+	structural := n.LastSeen.IsZero() ||
+		nextSeenIP != n.SeenIP ||
+		n.NeedsUpgrade ||
+		effectiveEncKey != n.EncryptionPublicKey ||
+		status.Version != n.Status.Version ||
+		status.Protocol != n.Status.Protocol ||
+		status.OS != n.Status.OS ||
+		status.Arch != n.Status.Arch ||
+		status.Revision != n.Status.Revision ||
+		status.Digest != n.Status.Digest ||
+		!slices.Equal(status.Capabilities, n.Status.Capabilities)
+	needsReconcile := n.Desired != nil && (status.Revision != n.Desired.Revision || status.Digest != n.Desired.Digest)
+	if structural || needsReconcile {
+		beforeTasks := len(s.disk.Tasks)
+		err := s.changeLocked(func(d *diskState) error {
+			dn := d.Nodes[id]
+			if err := checkIdentity(dn, key); err != nil {
 				return err
 			}
-			if n.EncryptionPublicKey != status.EncryptionPublicKey {
-				keyChanged = true
-				cancelEncryptedTasksForNode(d, id)
+			st := cloneStatus(status)
+			if st.EncryptionPublicKey != "" {
+				if dn.EncryptionPublicKey != st.EncryptionPublicKey {
+					keyChanged = true
+					cancelEncryptedTasksForNode(d, id)
+				}
+				dn.EncryptionPublicKey = st.EncryptionPublicKey
+			} else {
+				st.EncryptionPublicKey = dn.EncryptionPublicKey
 			}
-			n.EncryptionPublicKey = status.EncryptionPublicKey
-		} else {
-			status.EncryptionPublicKey = n.EncryptionPublicKey
+			dn.Status = st
+			dn.Status.PublicIP = cleanIP
+			if cleanIP != "" {
+				dn.SeenIP = cleanIP
+			}
+			dn.NeedsUpgrade = false
+			dn.LastSeen = time.Now().UTC()
+			if err := reconcileDesired(d, id, false); err != nil {
+				return err
+			}
+			compactTasksLocked(d)
+			return nil
+		})
+		reconciledTask = err == nil && len(s.disk.Tasks) != beforeTasks
+		s.mu.Unlock()
+		if err == nil && (keyChanged || reconciledTask) {
+			s.notify()
 		}
-		n.Status = status
-		n.Status.PublicIP = fleet.PublicIP(status.PublicIP)
-		if n.Status.PublicIP != "" {
-			n.SeenIP = n.Status.PublicIP
-		}
-		n.NeedsUpgrade = false
-		n.LastSeen = time.Now().UTC()
-		return reconcileDesired(d, id, false)
-	})
-	if err == nil && keyChanged {
-		s.notify()
+		return err
 	}
-	return err
+	// Steady-state telemetry update: update RAM immediately and coalesce disk flush.
+	st := cloneStatus(status)
+	st.EncryptionPublicKey = n.EncryptionPublicKey
+	st.PublicIP = cleanIP
+	n.Status = st
+	n.LastSeen = time.Now().UTC()
+	s.dirty = true
+	var flushErr error
+	if s.flushEvery <= 0 || time.Since(s.lastFlush) >= s.flushEvery {
+		flushErr = s.persistLocked(s.disk)
+	}
+	s.mu.Unlock()
+	return flushErr
 }
 
 // Heartbeat updates presence only, so a slow task cannot erase fresh runtime data.
 func (s *Store) Heartbeat(id, publicIP, key string, latencyMS ...int64) error {
-	return s.change(func(d *diskState) error {
-		n := d.Nodes[id]
-		if err := checkIdentity(n, []string{key}); err != nil {
-			return err
-		}
-		if ip := fleet.PublicIP(publicIP); ip != "" {
-			n.SeenIP = ip
-		}
-		n.LastSeen = time.Now().UTC()
-		if len(latencyMS) > 0 {
-			n.LatencyMS = min(10_000, max(0, latencyMS[0]))
-		}
-		return nil
-	})
+	s.mu.Lock()
+	n := s.disk.Nodes[id]
+	if err := checkIdentity(n, []string{key}); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	ip := fleet.PublicIP(publicIP)
+	ipChanged := ip != "" && ip != n.SeenIP
+	firstSeen := n.LastSeen.IsZero()
+	if ipChanged || firstSeen {
+		err := s.changeLocked(func(d *diskState) error {
+			dn := d.Nodes[id]
+			if err := checkIdentity(dn, []string{key}); err != nil {
+				return err
+			}
+			if ip != "" {
+				dn.SeenIP = ip
+			}
+			dn.LastSeen = time.Now().UTC()
+			if len(latencyMS) > 0 {
+				dn.LatencyMS = min(10_000, max(0, latencyMS[0]))
+			}
+			return nil
+		})
+		s.mu.Unlock()
+		return err
+	}
+	n.LastSeen = time.Now().UTC()
+	if len(latencyMS) > 0 {
+		n.LatencyMS = min(10_000, max(0, latencyMS[0]))
+	}
+	s.dirty = true
+	var flushErr error
+	if s.flushEvery <= 0 || time.Since(s.lastFlush) >= s.flushEvery {
+		flushErr = s.persistLocked(s.disk)
+	}
+	s.mu.Unlock()
+	return flushErr
 }
 
 // Claim persists a lease before handing out a task, including after restarts.
@@ -811,7 +1166,7 @@ func (s *Store) Claim(id string, now time.Time, key ...string) ([]fleet.Task, er
 				t.Result = &fleet.Result{TaskID: t.ID, Status: "failed", Error: "receipt timeout after three deliveries"}
 				continue
 			}
-			if !fleet.Supports(n.Status.Capabilities, t.Kind) {
+			if !fleet.Supports(fleet.TaskKinds, t.Kind) || !fleet.Supports(n.Status.Capabilities, t.Kind) {
 				n.NeedsUpgrade = true
 				continue
 			}
@@ -822,7 +1177,7 @@ func (s *Store) Claim(id string, now time.Time, key ...string) ([]fleet.Task, er
 				lease = 15 * time.Minute
 			}
 			t.LeaseUntil = now.Add(lease)
-			out = append(out, *clone(t))
+			out = append(out, *cloneTask(t))
 			break
 		}
 		advanceRollouts(d)
@@ -852,15 +1207,12 @@ func (s *Store) Result(id string, r fleet.Result, key ...string) error {
 			return errors.New("task not delivered")
 		}
 		t.Status = r.Status
-		t.Result = &r
+		t.Result = cloneResult(&r)
 		if r.Status == "unsupported" {
 			d.Nodes[id].NeedsUpgrade = true
 		}
-		if t.Kind == "purge" && r.Status == "success" {
-			d.Nodes[id].Revoked = true
-		}
 		advanceRollouts(d)
-		audit(d, "task-result:"+r.Status, id)
+		compactTasksLocked(d)
 		return nil
 	})
 	if err == nil {
@@ -877,56 +1229,16 @@ func (s *Store) ImportNode(id, name, address string) (*Node, bool, error) {
 	created := false
 	err := s.change(func(d *diskState) error {
 		if n := d.Nodes[id]; n != nil {
-			out = clone(n)
+			out = cloneNode(n)
 			return nil
 		}
 		n := &Node{ID: id, Name: name, Address: address, CreatedAt: time.Now().UTC()}
 		d.Nodes[id] = n
-		out = clone(n)
+		out = cloneNode(n)
 		created = true
-		audit(d, "node-imported", id)
 		return nil
 	})
 	return out, created, err
 }
 
-func (s *Store) WaitChannel() <-chan struct{} { s.mu.Lock(); defer s.mu.Unlock(); return s.wake }
-
-// Backup includes credentials and signing keys and must be protected as a secret.
-func (s *Store) Backup() ([]byte, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return json.Marshal(struct {
-		Format   int            `json:"format"`
-		Identity fleet.Identity `json:"identity"`
-		State    diskState      `json:"state"`
-	}{1, s.Identity, s.disk})
-}
-func (s *Store) Restore(data []byte) error {
-	var v struct {
-		Format   int            `json:"format"`
-		Identity fleet.Identity `json:"identity"`
-		State    diskState      `json:"state"`
-	}
-	if len(data) > 64<<20 {
-		return errors.New("backup too large")
-	}
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	if v.Format != 1 || v.Identity.Public() != s.Identity.Public() {
-		return errors.New("backup identity mismatch; restore the original control-identity.json offline first")
-	}
-	if err := validateDiskState(v.State); err != nil {
-		return err
-	}
-	if v.State.Rollouts == nil {
-		v.State.Rollouts = map[string]*Rollout{}
-	}
-	return s.change(func(d *diskState) error {
-		*d = v.State
-		d.Tokens = map[string]Token{}
-		audit(d, "backup-restored", "")
-		return nil
-	})
-}
+func (s *Store) WaitChannel() <-chan struct{} { s.mu.RLock(); defer s.mu.RUnlock(); return s.wake }

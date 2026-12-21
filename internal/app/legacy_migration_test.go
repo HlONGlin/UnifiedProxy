@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"github.com/hlonglin/unifiedproxy/internal/agent"
 	"github.com/hlonglin/unifiedproxy/internal/fleet"
-	"mime/multipart"
 	"net"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -18,7 +16,7 @@ import (
 	"time"
 )
 
-func TestLegacyRealApplySeedsSurviveRefreshResetAndZip(t *testing.T) {
+func TestLegacyRealApplySeedsSurviveRefreshReset(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fixture-core")
 	if runtime.GOOS == "windows" {
 		binary += ".exe"
@@ -77,23 +75,6 @@ func TestLegacyRealApplySeedsSurviveRefreshResetAndZip(t *testing.T) {
 	if m.state.Inbounds[0].Clients[0].Traffic.used() != 0 || m.state.Inbounds[0].Clients[0].Traffic.allTime() != 123 {
 		t.Fatal("republish reset historical usage incorrectly")
 	}
-	zipResponse := httptest.NewRecorder()
-	a.exportBackup(zipResponse)
-	var upload bytes.Buffer
-	form := multipart.NewWriter(&upload)
-	part, _ := form.CreateFormFile("backup", "native.zip")
-	_, _ = part.Write(zipResponse.Body.Bytes())
-	form.Close()
-	request := fleetAuthRequest("POST", "/api/backup", upload.Bytes())
-	request.Header.Set("Content-Type", form.FormDataContentType())
-	w = httptest.NewRecorder()
-	a.routes().ServeHTTP(w, request)
-	if w.Code != 200 {
-		t.Fatal("native zip recovery", w.Code, w.Body.String())
-	}
-	if len(m.state.LegacyMigrations) != 1 || m.state.Inbounds[0].Clients[0].Traffic.allTime() != 123 {
-		t.Fatal("zip round trip lost migration metadata/counters")
-	}
 }
 
 // Shape taken from aa45551 (2026-10-05, first data-producing commit).
@@ -128,7 +109,7 @@ func importLegacyTest(t *testing.T, a *App, raw []byte) *httptest.ResponseRecord
 	a.routes().ServeHTTP(w, fleetAuthRequest("POST", "/api/fleet/import/merit", raw))
 	return w
 }
-func TestLegacyOldestOperationalSubscriptionRestartAndRebackup(t *testing.T) {
+func TestLegacyOldestOperationalSubscriptionRestart(t *testing.T) {
 	a := fleetTestApp(t)
 	identity := a.manager.state.Settings
 	w := importLegacyTest(t, a, []byte(oldestLegacyBackup))
@@ -162,26 +143,15 @@ func TestLegacyOldestOperationalSubscriptionRestartAndRebackup(t *testing.T) {
 	if strings.Contains(w.Body.String(), "old-private") || strings.Contains(string(n.Desired.Model), "old-private") {
 		t.Fatal("recovery archive leaked")
 	}
-	backup, err := a.exportFleetBackup()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(backup, []byte("old-private-api-key")) {
-		t.Fatal("original recovery source lost")
-	}
-	a.manager.state.LegacyMigrations = nil
-	if err = a.restoreFleetBackup(backup); err != nil {
-		t.Fatal(err)
-	}
 	m := &CoreManager{dataDir: a.manager.dataDir}
-	if err = m.load(); err != nil {
+	if err := m.load(); err != nil {
 		t.Fatal(err)
 	}
 	a.manager = m
 	w = httptest.NewRecorder()
 	a.routes().ServeHTTP(w, httptest.NewRequest("GET", "/sub?token=oldest-token-keep", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "original-password") {
-		t.Fatal("restart/rebackup broke subscription", w.Code, w.Body.String())
+		t.Fatal("restart broke subscription", w.Code, w.Body.String())
 	}
 }
 
@@ -238,9 +208,6 @@ func TestLegacyInvalidBatchAndPublishFailureRollBackEverything(t *testing.T) {
 	if w.Code != 500 || len(a.fleet.store.Nodes()) != 0 || len(a.manager.state.LegacyMigrations) != 0 {
 		t.Fatal("failed publish left partial import", w.Code, w.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(a.manager.dataDir, "fleet-restore-transaction.json")); !os.IsNotExist(err) {
-		t.Fatal("completed rollback retained journal", err)
-	}
 }
 
 func TestLegacyLaterEgressTLSAndUnsupportedSibling(t *testing.T) {
@@ -265,29 +232,5 @@ func TestLegacyLaterEgressTLSAndUnsupportedSibling(t *testing.T) {
 	yaml, err := buildMihomoSubscription(snapshot, "one.example")
 	if err != nil || !bytes.Contains(yaml, []byte("firefox")) || !bytes.Contains(yaml, []byte("old.example")) {
 		t.Fatal("AnyTLS SNI/fingerprint lost", err, string(yaml))
-	}
-}
-
-func TestLegacyJSONBackupUploadAndMalformedInput(t *testing.T) {
-	a := fleetTestApp(t)
-	for _, test := range []struct {
-		raw  string
-		code int
-	}{{"{bad", 400}, {"{\"nodes\":null}", 400}, {"{\"nodes\":[]} trailing", 400}, {oldestLegacyBackup, 200}} {
-		var body bytes.Buffer
-		form := multipart.NewWriter(&body)
-		part, _ := form.CreateFormFile("backup", "oldest.json")
-		_, _ = part.Write([]byte(test.raw))
-		form.Close()
-		request := fleetAuthRequest("POST", "/api/backup", body.Bytes())
-		request.Header.Set("Content-Type", form.FormDataContentType())
-		w := httptest.NewRecorder()
-		a.routes().ServeHTTP(w, request)
-		if w.Code != test.code {
-			t.Fatal(w.Code, test.code, w.Body.String())
-		}
-	}
-	if len(a.fleet.store.Nodes()) != 1 {
-		t.Fatal("normal backup uploader did not import legacy store")
 	}
 }

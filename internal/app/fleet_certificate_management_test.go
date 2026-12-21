@@ -215,8 +215,8 @@ func TestNamedDNSCredentialTaskRemainsEncryptedThroughController(t *testing.T) {
 			t.Fatal("task history exposed credential payload")
 		}
 	}
-	backup, err := a.fleet.store.Backup()
-	if err != nil || strings.Contains(string(backup), "secret-profile-token") {
+	disk, err := os.ReadFile(filepath.Join(a.fleet.dataDir, "fleet.json"))
+	if err != nil || strings.Contains(string(disk), "secret-profile-token") {
 		t.Fatal("controller persisted plaintext credentials")
 	}
 	if _, err = a.fleet.store.Enqueue(node.ID, kind, fleet.ID(), plaintext, time.Minute); err == nil {

@@ -4,65 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hlonglin/unifiedproxy/internal/fleet"
 )
-
-func TestFleetWorkspaceBackupRestoresCredentialFreeNodePolicy(t *testing.T) {
-	a := fleetTestApp(t)
-	node, err := a.fleet.store.AddNode("backup", "backup.example")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.fleet.mu.Lock()
-	editor, err := a.fleet.editor(node.ID)
-	a.fleet.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	editor.manager.mu.Lock()
-	editor.manager.state.Settings.Username = ""
-	editor.manager.state.Settings.Password = ""
-	editor.manager.mu.Unlock()
-	if err := editor.manager.saveInbound(Inbound{ID: "backup-entry", Name: "Node backup", Type: "socks", Listen: "127.0.0.1", Port: 12345, Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	w := httptest.NewRecorder()
-	editor.exportBackup(w)
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	file, err := os.CreateTemp(t.TempDir(), "node-backup-*.zip")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if _, err = file.Write(w.Body.Bytes()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = file.Seek(0, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = editor.importBackup(file, false); err != nil {
-		t.Fatal("node backup rejected", err)
-	}
-	if len(editor.manager.state.Inbounds) != 1 || editor.manager.state.Inbounds[0].ID != "backup-entry" {
-		t.Fatal("node policy not restored")
-	}
-	if len(a.manager.state.Inbounds) != 0 {
-		t.Fatal("node backup changed the host")
-	}
-	if _, err = file.Seek(0, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = a.importBackup(file, false); err == nil {
-		t.Fatal("host accepted a backup without its required login credentials")
-	}
-}
 
 func TestFleetWorkspaceRoutesBindServerAndShareOnlyLogin(t *testing.T) {
 	a := fleetTestApp(t)
@@ -165,7 +112,7 @@ func TestFleetWorkspaceRoutesBindServerAndShareOnlyLogin(t *testing.T) {
 func TestFleetWorkspaceLoginDestinationIsLocalAndValidated(t *testing.T) {
 	a := fleetTestApp(t)
 	a.manager.state.Settings.PanelPath = "/console/"
-	for _, next := range []string{"https://evil.example/", "//evil.example/", "../host/", "nodes/../../", `nodes/a\b/`, "nodes/a/api/state", "host/api/backup"} {
+	for _, next := range []string{"https://evil.example/", "//evil.example/", "../host/", "nodes/../../", `nodes/a\b/`, "nodes/a/api/state", "host/api/logs/download"} {
 		if got := a.workspaceDestination(next); got != "/console/" {
 			t.Fatal("unsafe login redirect", next, got)
 		}

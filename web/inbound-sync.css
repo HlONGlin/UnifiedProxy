@@ -31,7 +31,7 @@
 .si-axis { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 6px 8px; overflow-wrap: anywhere; min-height: 38px; }
 .si-axis span { min-width: 0; font-size: var(--p-body-sm); }
 .si-axis small { display: block; color: var(--text-muted); font-weight: 400; margin-top: 2px; font-size: var(--p-micro); }
-.si-cell { display: flex; align-items: center; justify-content: center; width: 100%; height: 32px; border: 1px solid var(--border-soft); border-radius: var(--rounded-md); background: var(--bg-card); color: var(--text-muted); cursor: pointer; font-size: var(--p-body-sm); font-weight: 600; transition: all var(--duration-base) var(--easing-standard); }
+.si-cell { display: flex; align-items: center; justify-content: center; width: 100%; height: 32px; border: 1px solid var(--border-soft); border-radius: var(--rounded-md); background: var(--bg-card); color: var(--text-muted); cursor: pointer; font-size: var(--p-body-sm); font-weight: 600; transition: background-color var(--duration-fast) var(--easing-out),border-color var(--duration-fast) var(--easing-out),color var(--duration-fast) var(--easing-out),opacity var(--duration-fast) var(--easing-out); }
 .si-cell:hover:not(:disabled) { border-color: var(--teal); background: var(--bg-hover); transform: scale(1.02); }
 .si-cell[aria-pressed="true"] { background: var(--teal); color: var(--text-primary); border-color: var(--teal); box-shadow: none; }
 .si-cell:disabled { background: var(--bg-card); color: var(--text-muted); cursor: not-allowed; border-color: var(--border-soft); opacity: .45; }

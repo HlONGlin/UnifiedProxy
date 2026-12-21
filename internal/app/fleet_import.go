@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -222,25 +220,25 @@ func (a *App) handleMeritImport(w http.ResponseWriter, r *http.Request) {
 	f := a.fleet
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	before, err := a.exportFleetBackup()
-	if err != nil {
-		writeJSON(w, 500, apiResponse{Message: err.Error()})
-		return
-	}
-	journal := filepath.Join(f.dataDir, "fleet-restore-transaction.json")
-	if err = fleet.WriteFile(journal, before, 0600); err != nil {
-		writeJSON(w, 500, apiResponse{Message: err.Error()})
-		return
-	}
+	var added []string
+	a.manager.mu.Lock()
+	prior := copyState(a.manager.state)
+	a.manager.mu.Unlock()
+	changed := false
 	rollback := func(cause error) {
-		if restoreErr := a.restoreFleetBackupTransaction(before, false); restoreErr != nil {
-			cause = fmt.Errorf("import: %v; rollback: %w", cause, restoreErr)
-		} else {
-			_ = os.Remove(journal)
+		if len(added) > 0 {
+			cause = errors.Join(cause, f.store.CancelImport(added))
+		}
+		if changed {
+			a.manager.mu.Lock()
+			a.manager.state.LegacyMigrations = prior.LegacyMigrations
+			a.manager.state.SubscriptionTokens = prior.SubscriptionTokens
+			cause = errors.Join(cause, a.manager.saveLocked())
+			a.manager.mu.Unlock()
 		}
 		writeJSON(w, 500, apiResponse{Message: cause.Error()})
 	}
-	result := meritImportResult{Log: []string{"Current administrator and panel path retained. Source-only fields are preserved in the protected backup recovery archive.", "Old API keys, transient tasks and cloud credentials are not activated; enroll each node with a fresh node-specific token."}}
+	result := meritImportResult{Log: []string{"Current administrator and panel path retained. Source-only fields are preserved in the local migration record.", "Old API keys, transient tasks and cloud credentials are not activated; enroll each node with a fresh node-specific token."}}
 	ids := []string{}
 	for _, plan := range plans {
 		hash := sha256.Sum256([]byte("merit:" + plan.node.ID))
@@ -251,15 +249,10 @@ func (a *App) handleMeritImport(w http.ResponseWriter, r *http.Request) {
 		}
 		ids = append(ids, n.ID)
 		if created {
-			editor, err := f.editor(n.ID)
+			added = append(added, n.ID)
+			desired, err := f.prepareDesired(n.ID, plan.state, plan.sidecars)
 			if err == nil {
-				editor.manager.mu.Lock()
-				editor.manager.state = plan.state
-				err = editor.manager.saveLocked()
-				editor.manager.mu.Unlock()
-			}
-			if err == nil {
-				_, err = f.publish(n.ID, editor, plan.sidecars)
+				_, err = f.store.SetDesired(n.ID, desired)
 			}
 			if err != nil {
 				rollback(err)
@@ -272,6 +265,7 @@ func (a *App) handleMeritImport(w http.ResponseWriter, r *http.Request) {
 		result.Log = append(result.Log, plan.log...)
 	}
 	a.manager.mu.Lock()
+	changed = true
 	appendLegacyMigration(&a.manager.state, raw, ids)
 	err = a.manager.saveLocked()
 	a.manager.mu.Unlock()
@@ -279,10 +273,6 @@ func (a *App) handleMeritImport(w http.ResponseWriter, r *http.Request) {
 		err = a.refreshFleetSubscriptions()
 	}
 	if err != nil {
-		rollback(err)
-		return
-	}
-	if err = os.Remove(journal); err != nil {
 		rollback(err)
 		return
 	}

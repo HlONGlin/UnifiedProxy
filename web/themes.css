@@ -101,6 +101,14 @@
   --space-8: 32px;
   --space-12: 48px;
   --sidebar-width: 236px;
+  --shell-pad: 12px;
+  --canvas-max: 1480px;
+  --form-max: 1080px;
+  --canvas-pad-x: 24px;
+  --canvas-pad-y: 20px;
+  --drawer-width: min(520px, 100%);
+  --drawer-wide: min(720px, 100%);
+  --dialog-width: min(680px, calc(100vw - 32px));
   --ctl-sm: 30px;
   --ctl-lg: 40px;
   --row-height: 38px;
@@ -108,4 +116,52 @@
   --overlay: rgb(9 13 23 / 42%);
   --qr-paper: #FFFFFF;
   --qr-ink: #000000;
+}
+
+/* 2K / QHD high-resolution display scaling */
+@media (min-width: 2200px) {
+  :root {
+    --sidebar-width: 260px;
+    --shell-pad: 14px;
+    --canvas-max: 1780px;
+    --form-max: 1180px;
+    --canvas-pad-x: 36px;
+    --canvas-pad-y: 26px;
+    --drawer-width: min(600px, 42vw);
+    --drawer-wide: min(860px, 50vw);
+    --dialog-width: min(840px, calc(100vw - 48px));
+    --p-display: 22px;
+    --p-headline: 21px;
+    --p-card-title: 15.5px;
+    --p-body: 14.5px;
+    --p-body-sm: 13.5px;
+    --p-caption: 12.5px;
+    --p-micro: 11.5px;
+    --row-height: 42px;
+    --control-height: 38px;
+  }
+}
+
+/* 4K / UHD ultrawide display scaling */
+@media (min-width: 3200px) {
+  :root {
+    --sidebar-width: 280px;
+    --shell-pad: 16px;
+    --canvas-max: 2160px;
+    --form-max: 1280px;
+    --canvas-pad-x: 48px;
+    --canvas-pad-y: 32px;
+    --drawer-width: min(680px, 38vw);
+    --drawer-wide: min(980px, 46vw);
+    --dialog-width: min(980px, calc(100vw - 64px));
+    --p-display: 24px;
+    --p-headline: 22px;
+    --p-card-title: 16px;
+    --p-body: 15px;
+    --p-body-sm: 14px;
+    --p-caption: 13px;
+    --p-micro: 12px;
+    --row-height: 44px;
+    --control-height: 40px;
+  }
 }

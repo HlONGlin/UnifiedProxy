@@ -251,9 +251,15 @@ func (m *CoreManager) applyScheduledTrafficResets() {
 	}
 	_ = m.saveLocked()
 	restored := false
+	wgRestored := false
+	wgKeys := servedKeys(wgOnly(m.state), now.UnixMilli())
 	for key := range servedKeys(m.state, now.UnixMilli()) {
 		if !before[key] {
-			restored = true
+			if wgKeys[key] {
+				wgRestored = true
+			} else {
+				restored = true
+			}
 			delete(m.enforcedClients, key)
 		}
 	}
@@ -261,6 +267,9 @@ func (m *CoreManager) applyScheduledTrafficResets() {
 	m.mu.Unlock()
 	// A client or inbound the configuration had shut out is allowed again: the
 	// listeners only learn that from a new configuration.
+	if wgRestored && running && !restored {
+		m.syncWireGuard()
+	}
 	if restored && running {
 		go func() {
 			if err := m.restartCore(); err != nil {

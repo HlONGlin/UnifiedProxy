@@ -81,13 +81,14 @@
       container.append(button);
     }
     container.onkeydown = event => {
-      const index = controls.indexOf(event.target);
+      const visible=controls.filter(button=>!button.hidden);
+      const index = visible.indexOf(event.target);
       if (index < 0) return;
       const shift = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
       if (!shift && event.key !== 'Home' && event.key !== 'End') return;
       event.preventDefault();
-      const next = shift ? (index + shift + controls.length) % controls.length : event.key === 'Home' ? 0 : controls.length - 1;
-      activate(controls[next].dataset.tab, true);
+      const next = shift ? (index + shift + visible.length) % visible.length : event.key === 'Home' ? 0 : visible.length - 1;
+      activate(visible[next].dataset.tab, true);
     };
     activate(choices[0][0]);
     return activate;

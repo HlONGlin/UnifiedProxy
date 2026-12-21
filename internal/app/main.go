@@ -28,7 +28,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -116,7 +115,21 @@ func (s Settings) maskSecrets() Settings {
 	return s
 }
 
+type WireGuardSettings struct {
+	PrivateKey          string `json:"privateKey,omitempty"`
+	PublicKey           string `json:"publicKey,omitempty"`
+	Address             string `json:"address,omitempty"`
+	Address6            string `json:"address6,omitempty"`
+	MTU                 int    `json:"mtu,omitempty"`
+	DNS                 string `json:"dns,omitempty"`
+	AllowedIPs          string `json:"allowedIps,omitempty"`
+	keepaliveSet        bool
+	PersistentKeepalive int    `json:"persistentKeepalive"`
+	Endpoint            string `json:"endpoint,omitempty"`
+	Reserved            []int  `json:"reserved,omitempty"`
+}
 type Inbound struct {
+	WireGuard            WireGuardSettings      `json:"wireguard,omitempty,omitzero"`
 	LegacySeed           *legacyTrafficSeed     `json:"legacySeed,omitempty"`
 	Native               map[string]any         `json:"native,omitempty"`
 	SyncOrigin           *InboundSyncOrigin     `json:"syncOrigin,omitempty"`
@@ -567,6 +580,12 @@ type TrustTunnelSettings struct {
 }
 
 type Client struct {
+	WGPrivateKey   string `json:"wgPrivateKey,omitempty"`
+	WGPublicKey    string `json:"wgPublicKey,omitempty"`
+	WGPresharedKey string `json:"wgPresharedKey,omitempty"`
+	WGAddress      string `json:"wgAddress,omitempty"`
+	WGAddress6     string `json:"wgAddress6,omitempty"`
+
 	ID              string       `json:"id"`
 	Name            string       `json:"name"`
 	Username        string       `json:"username"`
@@ -635,6 +654,7 @@ type CoreManager struct {
 	maintenanceMu      sync.Mutex
 	coreMu             sync.Mutex
 	fleetApplying      bool
+	wg                 *wireguardManager
 	relays             *rateLimitRelayManager
 	remote             bool // control-side editors render models without running a local core
 	fleetControl       bool // subscription tokens cover published child nodes as well as local inbounds
@@ -662,7 +682,6 @@ type CoreManager struct {
 	// it, so a save can tell that `unifiedproxy configure` changed the file meanwhile.
 	stateDigest     [sha256.Size]byte
 	enforcedClients map[string]bool
-	runtimeHalted   atomic.Bool
 	// External Traffic Inform 攒下的增量，按 3x-ui 的节奏批量上报。
 	externalTrafficInbounds map[string]externalInboundTraffic
 	externalTrafficClients  map[string]externalClientTraffic
@@ -891,6 +910,9 @@ func RunMode(buildVersion, role string) {
 			for _, server := range servers {
 				_ = server.Shutdown(ctx)
 			}
+			if app.fleet != nil {
+				_ = app.fleet.store.Flush()
+			}
 		}
 		select {
 		case err := <-errCh:
@@ -918,7 +940,7 @@ func RunMode(buildVersion, role string) {
 // Only ReadHeaderTimeout used to be set, so a client could hold a connection open by
 // sending the body (or nothing at all after a keep-alive) arbitrarily slowly.
 // The panel gets no WriteTimeout: a core or geo update runs inside one request and
-// can take minutes. ReadTimeout still bounds the 32 MB backup upload generously.
+// can take minutes. ReadTimeout still bounds request uploads.
 func newPanelServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 5 * time.Minute, IdleTimeout: 2 * time.Minute}
 }
@@ -1131,6 +1153,8 @@ func (a *App) panelRoutes(serveSubscriptions bool) http.Handler {
 	mux.HandleFunc("/api/cross-subscriptions/", a.auth(a.handleCrossSubscriptions))
 	mux.HandleFunc("/api/sub-templates", a.auth(a.handleSubTemplates))
 	mux.HandleFunc("/api/sub-templates/", a.auth(a.handleSubTemplates))
+	mux.HandleFunc("/api/tools/wireguard-keypair", a.auth(a.handleWireGuardKeyPair))
+	mux.HandleFunc("/api/inbounds/wireguard-conf", a.auth(a.handleWireGuardConf))
 	mux.HandleFunc("/api/tools/reality-keypair", a.auth(a.handleRealityKeyPair))
 	mux.HandleFunc("/api/tools/vless-encryption", a.auth(a.handleVLESSEncryption))
 	mux.HandleFunc("/api/tools/ech-keypair", a.auth(a.handleECHKeyPair))
@@ -1145,19 +1169,18 @@ func (a *App) panelRoutes(serveSubscriptions bool) http.Handler {
 	mux.HandleFunc("/api/geofiles/update", a.auth(a.handleGeofileUpdate))
 	mux.HandleFunc("/api/config/download", a.auth(a.handleConfigDownload))
 	mux.HandleFunc("/api/logs/download", a.auth(a.handleLogsDownload))
-	mux.HandleFunc("/api/backup", a.auth(a.handleBackup))
 	mux.HandleFunc("/api/import/xray", a.auth(a.handleXrayImport))
 	mux.HandleFunc("/api/fleet", a.auth(a.handleFleet))
 	mux.HandleFunc("/api/fleet/", a.auth(a.handleFleet))
 	handler := a.withPanelPath(a.withFleetWorkspace(a.withFleetPanel(mux)))
 	if serveSubscriptions {
-		return logging(a.withPaymentWebhooks(a.withFleetTransport(a.withPeerNetwork(a.withSubscriptions(handler)))))
+		return logging(withGzip(a.withFleetTransport(a.withPeerNetwork(a.withSubscriptions(handler)))))
 	}
-	return logging(a.withPaymentWebhooks(a.withFleetTransport(a.withPeerNetwork(handler))))
+	return logging(withGzip(a.withFleetTransport(a.withPeerNetwork(handler))))
 }
 
 func (a *App) subscriptionRoutes() http.Handler {
-	return logging(a.withPaymentWebhooks(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return logging(withGzip(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.handleSubscriptionRequest(w, r) {
 			http.NotFound(w, r)
 		}
@@ -1688,18 +1711,74 @@ func (a *App) sessionMaxAgeMinutes() int {
 	return minutes
 }
 
+type statusResponseWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusResponseWriter) WriteHeader(code int) {
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if w.status != 0 {
+		return
+	}
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusResponseWriter) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *statusResponseWriter) ReadFrom(reader io.Reader) (int64, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return from.ReadFrom(reader)
+	}
+	return io.Copy(w.ResponseWriter, reader)
+}
+
+func (w *statusResponseWriter) Flush() {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *statusResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hijacker, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return hijacker.Hijack()
+	}
+	return nil, nil, http.ErrNotSupported
+}
+
+func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func logging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		next.ServeHTTP(w, r)
-		loggedPath := r.URL.Path
-		if (loggedPath == "/api/payments/webhook/personal" || loggedPath == "/api/payments/webhook/heartbeat") && r.URL.RawQuery != "" {
-			loggedPath += "?<redacted>"
+		tracked := &statusResponseWriter{ResponseWriter: w}
+		next.ServeHTTP(tracked, r)
+		status := tracked.status
+		if status == 0 {
+			status = http.StatusOK
 		}
+		loggedPath := r.URL.Path
 		if r.URL.Path != "/api/state" &&
 			!strings.HasPrefix(r.URL.Path, subscriptionPlanPrefix) &&
 			!strings.HasPrefix(r.URL.Path, subscriptionPortalPrefix) {
-			log.Printf("%s %s %s", r.Method, loggedPath, time.Since(start).Round(time.Millisecond))
+			log.Printf("%s %s %d %s", r.Method, loggedPath, status, time.Since(start).Round(time.Millisecond))
 		}
 	})
 }
@@ -2381,9 +2460,14 @@ func mergeClientCounters(existing, incoming []Client) []Client {
 	return incoming
 }
 
-func (m *CoreManager) saveInbound(input Inbound) error {
+func (m *CoreManager) saveInbound(input Inbound) (result error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		if result == nil {
+			result = m.syncWireGuard()
+		}
+	}()
 	inbound, err := m.stageInboundLocked(&m.state, input)
 	if err != nil {
 		return err
@@ -2396,6 +2480,14 @@ func (m *CoreManager) saveInbound(input Inbound) error {
 }
 
 func (m *CoreManager) stageInboundLocked(state *State, input Inbound) (Inbound, error) {
+	if input.Type == "wireguard" && input.Clients == nil && input.ID != "" {
+		for _, old := range state.Inbounds {
+			if old.ID == input.ID {
+				input.Clients = append([]Client(nil), old.Clients...)
+				break
+			}
+		}
+	}
 	inbound, err := normalizeInboundForSave(input)
 	if err != nil {
 		return Inbound{}, err
@@ -2763,7 +2855,7 @@ func validateInbound(inbound Inbound) error {
 		if (inbound.Type == "vmess" || inbound.Type == "vless" || inbound.Type == "tuic") && client.UUID == "" {
 			return fmt.Errorf("客户端 %s 缺少 UUID", client.Name)
 		}
-		if inbound.Type != "vless" && inbound.Type != "vmess" && client.Password == "" {
+		if inbound.Type != "vless" && inbound.Type != "vmess" && inbound.Type != "wireguard" && client.Password == "" {
 			return fmt.Errorf("客户端 %s 缺少密码", client.Name)
 		}
 	}
@@ -2822,12 +2914,17 @@ func snellVersion(inbound Inbound) int {
 	return inbound.Snell.Version
 }
 
-func (m *CoreManager) deleteInbound(id string) error {
+func (m *CoreManager) deleteInbound(id string) (result error) {
 	if id == "" {
 		return fmt.Errorf("缺少入口 ID")
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		if result == nil {
+			result = m.syncWireGuard()
+		}
+	}()
 	for i := range m.state.Inbounds {
 		if m.state.Inbounds[i].ID == id {
 			m.state.Inbounds = append(m.state.Inbounds[:i], m.state.Inbounds[i+1:]...)
@@ -2896,6 +2993,12 @@ func renderStateConfigForCore(state State, now int64, activeInbounds map[string]
 	listeners := make([]map[string]any, 0, len(state.Inbounds))
 	rendered := make(map[string]bool, len(state.Inbounds))
 	for _, inbound := range state.Inbounds {
+		if inbound.Type == "wireguard" {
+			if !inboundDepleted(inbound, now) && activeInbounds != nil {
+				activeInbounds[inbound.ID] = inbound
+			}
+			continue
+		}
 		if inboundDepleted(inbound, now) {
 			continue
 		}
@@ -4728,19 +4831,13 @@ func (m *CoreManager) actualConfig() ([]byte, error) {
 }
 
 func (m *CoreManager) startCore() error {
-	if m.runtimeHalted.Load() {
-		return nil
-	}
 	m.coreMu.Lock()
 	defer m.coreMu.Unlock()
 	return m.startCoreLocked()
 }
 
-// HaltRuntime permanently refuses to start the proxy core in this process.
-func (m *CoreManager) HaltRuntime() { m.runtimeHalted.Store(true) }
-
 func (m *CoreManager) startCoreLocked() error {
-	if m.remote || m.runtimeHalted.Load() {
+	if m.remote {
 		return nil
 	}
 	if stopped, err := m.coreStopped(); err != nil {
@@ -4753,6 +4850,8 @@ func (m *CoreManager) startCoreLocked() error {
 		m.mu.Unlock()
 		return nil
 	}
+	wg := m.ensureWGLocked()
+	wgState := wgOnly(m.state)
 	relays := m.relays
 	coreState := m.state
 	var specs []relaySpec
@@ -4818,20 +4917,34 @@ func (m *CoreManager) startCoreLocked() error {
 	go func() {
 		err := cmd.Wait()
 		m.mu.Lock()
+		var stopWG *wireguardManager
 		var stopRelays *rateLimitRelayManager
 		if m.cmd == cmd {
 			m.addLogLocked("Mihomo 已退出: " + errorText(err))
 			m.cmd = nil
 			m.coreInbounds = nil
 			stopRelays = m.relays
+			stopWG = wg
 		}
 		m.mu.Unlock()
+		stopWG.StopAll()
 		if stopRelays != nil {
 			_ = stopRelays.StopAll()
 		}
 		close(done)
 	}()
 	m.mu.Unlock()
+	if err := wg.Apply(wgState); err != nil {
+		_ = m.stopCoreLocked()
+		return err
+	}
+	m.mu.Lock()
+	startedWG := m.cmd == cmd
+	m.mu.Unlock()
+	if !startedWG {
+		wg.StopAll()
+		return errors.New("Mihomo exited during WireGuard startup")
+	}
 	if relays != nil {
 		m.mu.Lock()
 		alive := m.runningLocked()
@@ -4885,6 +4998,15 @@ func (m *CoreManager) stopCore() error {
 
 func (m *CoreManager) stopCoreLocked() error {
 	m.mu.Lock()
+	wg := m.wg
+	m.mu.Unlock()
+	wg.StopAll()
+	m.mu.Lock()
+	if m.collectWGLocked() {
+		_ = m.saveLocked()
+	}
+	m.mu.Unlock()
+	m.mu.Lock()
 	if !m.runningLocked() {
 		relays := m.relays
 		m.coreInbounds = nil
@@ -4920,14 +5042,8 @@ func (m *CoreManager) stopCoreLocked() error {
 }
 
 func (m *CoreManager) restartCore() error {
-	if m.runtimeHalted.Load() {
-		return nil
-	}
 	m.coreMu.Lock()
 	defer m.coreMu.Unlock()
-	if m.runtimeHalted.Load() {
-		return nil
-	}
 	if stopped, err := m.coreStopped(); err != nil {
 		return err
 	} else if stopped {

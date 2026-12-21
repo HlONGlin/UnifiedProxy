@@ -2563,7 +2563,42 @@ UnifiedProxy 界面多语言核心（简体中文 / 繁體中文 / English / 日
     return SUPPORTED_LANGUAGES.indexOf(value) >= 0 ? value : 'zh-CN';
   }
 
+  const wgLabels = {
+  "wg.keys": ["生成密钥对", "產生金鑰組", "Generate keys"],
+  "wg.serverPriv": ["服务端私钥", "伺服器私鑰", "Server private key"],
+  "wg.serverPub": ["服务端公钥", "伺服器公鑰", "Server public key"],
+  "wg.copy": ["复制", "複製", "Copy"],
+  "wg.v4": ["隧道 IPv4", "通道 IPv4", "Tunnel IPv4"],
+  "wg.v6": ["隧道 IPv6", "通道 IPv6", "Tunnel IPv6"],
+  "wg.mtu": ["默认 1420，移动网络或 PPPoE 丢包时可改为 1280。", "預設 1420，行動網路或 PPPoE 丟包時可改為 1280。", "Default 1420. Try 1280 for packet loss on mobile or PPPoE."],
+  "wg.dns": ["客户端 DNS", "用戶端 DNS", "Client DNS"],
+  "wg.endpoint": ["公网 Endpoint", "公網 Endpoint", "Public endpoint"],
+  "wg.autoHost": ["默认使用节点公网地址，不含端口", "預設使用節點公網位址，不含連接埠", "Node public address, without port"],
+  "wg.reserved": ["保留字节 Reserved", "保留位元組 Reserved", "Reserved bytes"],
+  "wg.invalid": ["请填写 3 个 0–255 的整数，以逗号分隔", "請填寫 3 個 0–255 的整數，以逗號分隔", "Enter three comma-separated bytes from 0 to 255"],
+  "wg.priv": ["客户端私钥", "用戶端私鑰", "Peer private key"],
+  "wg.pub": ["客户端公钥", "用戶端公鑰", "Peer public key"],
+  "wg.psk": ["预共享密钥（可选）", "預先共用金鑰（選填）", "Preshared key (optional)"],
+  "wg.newPSK": ["生成 PSK", "產生 PSK", "Generate PSK"],
+  "wg.clear": ["清除", "清除", "Clear"],
+  "wg.auto": ["留空自动分配", "留空自動分配", "Assign automatically"],
+  "wg.derive": ["保存时从私钥派生", "儲存時從私鑰衍生", "Derived from private key on save"],
+  "wg.external": ["可只填公钥。两项均留空时自动生成密钥对。", "可只填公鑰。兩項均留空時自動產生金鑰組。", "Enter a public key only, or leave both blank to generate keys."],
+  "wg.share": ["提取与分享", "擷取與分享", "Export & share"],
+  "wg.official": ["官方 WireGuard", "官方 WireGuard", "WireGuard app"],
+  "wg.link": ["分享链接", "分享連結", "Share link"],
+  "wg.copylink": ["复制链接", "複製連結", "Copy link"],
+  "wg.download": ["下载 .conf", "下載 .conf", "Download .conf"],
+  "wg.copyconf": ["复制 .conf", "複製 .conf", "Copy .conf"],
+  "wg.copyyaml": ["复制 YAML", "複製 YAML", "Copy YAML"],
+  "wg.manual": ["仅公钥 Peer 未托管私钥，请在客户端使用原私钥并手动填写以下参数。", "僅公鑰 Peer 未託管私鑰，請在用戶端使用原私鑰並手動填寫以下參數。", "This peer keeps its private key locally. Use that key and enter the following settings on your device."],
+  "wg.draft": ["请先应用草稿，再提取最新配置。", "請先套用草稿，再擷取最新設定。", "Apply your draft before exporting the latest configuration."],
+  "wg.import": ["粘贴 WireGuard .conf 文本或 YAML，切换至表单即可提取", "貼上 WireGuard .conf 文字或 YAML，切換至表單即可擷取", "Paste WireGuard .conf or YAML, then switch to Form to extract"],
+  "wg.speed": ["WireGuard 原生支持按单客户独立限速", "WireGuard 原生支援個別用戶限速", "WireGuard · native per-peer rate limits"],
+  "wg.secret": ["配置含私钥，请仅分享给本人。", "設定含私鑰，請僅分享給本人。", "Contains a private key. Share only with its owner."]
+};
   function upT(key, params) {
+    if(Object.hasOwn(wgLabels,key))return wgLabels[key][lang==='zh-CN'?0:lang==='zh-TW'?1:2];
     var table = DICT[lang] || DICT.en;
     var text = table[key];
     if (text === undefined && lang !== 'zh-CN') text = DICT['en'][key];

@@ -450,7 +450,11 @@ func crossSubscriptionLinks(snapshot subscriptionSnapshot, server string) []subs
 			itemServer = item.Server
 		}
 		if link := subscriptionShareURL(item.Inbound, item.Client, itemServer); link != "" {
-			nodes = append(nodes, subscriptionNode{Name: subscriptionNodeName(item.Inbound), URL: link})
+			var conf string
+			if item.Inbound.Type == "wireguard" {
+				conf, _ = buildWireGuardClientConfig(item.Inbound, item.Client, itemServer)
+			}
+			nodes = append(nodes, subscriptionNode{Conf: conf, Name: subscriptionNodeName(item.Inbound), URL: link})
 		}
 	}
 	return nodes

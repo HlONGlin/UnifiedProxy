@@ -23,11 +23,8 @@
     batch: ['Batch action','批量操作','批次操作','一括操作','Групповая операция','عملیات گروهی','Thao tác hàng loạt','Acción por lotes','Toplu işlem','Групова операція','Ação em lote'],
     execute: ['Run on selected nodes','对选中节点执行','對選取節點執行','選択ノードで実行','Выполнить на выбранных','اجرا روی گره‌های انتخابی','Chạy trên nút đã chọn','Ejecutar en seleccionados','Seçili düğümlerde çalıştır','Виконати на вибраних','Executar nos selecionados'],
     import: ['Import merit.json','导入 merit.json','匯入 merit.json','merit.json をインポート','Импорт merit.json','ورود merit.json','Nhập merit.json','Importar merit.json','merit.json içe aktar','Імпорт merit.json','Importar merit.json'],
-    backup: ['Download full fleet backup','下载完整舰队备份','下載完整艦隊備份','全体バックアップを取得','Скачать полную копию','دریافت پشتیبان کامل','Tải bản sao lưu toàn cụm','Descargar copia completa','Tam filo yedeğini indir','Завантажити повну копію','Baixar backup completo'],
-    restore: ['Restore backup','恢复备份','還原備份','バックアップを復元','Восстановить копию','بازیابی پشتیبان','Khôi phục sao lưu','Restaurar copia','Yedeği geri yükle','Відновити копію','Restaurar backup'],
     join: ['Join control','接入控制端','接入控制端','コントローラーに参加','Подключить к контроллеру','پیوستن به کنترل','Tham gia bộ điều khiển','Conectar al control','Kontrole katıl','Підключити до контролера','Conectar ao controle'],
     key: ['Trusted control public key','可信控制端公钥','可信控制端公鑰','信頼するコントローラーの公開鍵','Доверенный ключ контроллера','کلید عمومی معتبر کنترل','Khóa công khai tin cậy','Clave pública de confianza','Güvenilen kontrol açık anahtarı','Довірений ключ контролера','Chave pública confiável'],
-    emergency: ['Emergency local takeover','紧急本地接管','緊急本機接管','緊急ローカル引継ぎ','Аварийное локальное управление','کنترل اضطراری محلی','Tiếp quản cục bộ khẩn cấp','Control local de emergencia','Acil yerel devralma','Аварійне локальне керування','Controle local de emergência'],
     confirm: ['Confirm this operation?','确认执行此操作？','確認執行此操作？','この操作を実行しますか？','Подтвердить операцию?','این عملیات تأیید شود؟','Xác nhận thao tác?','¿Confirmar operación?','Bu işlem onaylansın mı?','Підтвердити операцію?','Confirmar operação?'],
     output: ['Result','结果','結果','結果','Результат','نتیجه','Kết quả','Resultado','Sonuç','Результат','Resultado'],
     save: ['Save and publish','保存并发布','儲存並發布','保存して反映','Сохранить и применить','ذخیره و انتشار','Lưu và áp dụng','Guardar y publicar','Kaydet ve yayınla','Зберегти й застосувати','Salvar e publicar'],
@@ -58,7 +55,6 @@
     controlURL: ['Control URL','控制端地址','控制端位址','制御URL','Адрес контроллера','نشانی کنترل','URL điều khiển','URL del control','Kontrol adresi','Адреса контролера','URL de controle'],
     enrollmentToken: ['Enrollment token','接入令牌','接入權杖','登録トークン','Токен регистрации','توکن عضویت','Mã tham gia','Token de registro','Katılım belirteci','Токен реєстрації','Token de registro'],
     legacyNode: ['Legacy node ID','旧节点 ID','舊節點 ID','旧ノードID','ID старого узла','شناسه گره قدیمی','ID nút cũ','ID del nodo anterior','Eski düğüm kimliği','ID старого вузла','ID do nó antigo'],
-    uploadBackup: ['Upload backup','上传备份','上傳備份','バックアップを送信','Загрузить копию','بارگذاری پشتیبان','Tải bản sao lên','Subir copia','Yedeği yükle','Вивантажити копію','Enviar backup'],
     'collect-status': ['Collect status','采集状态','擷取狀態','状態を取得','Собрать состояние','دریافت وضعیت','Thu thập trạng thái','Recopilar estado','Durumu topla','Зібрати стан','Coletar estado'],
     'test-egress': ['Test outbound IP','检测出口 IP','檢測出口 IP','出口IPを確認','Проверить выходной IP','آزمون IP خروجی','Kiểm tra IP đầu ra','Probar IP de salida','Çıkış IP adresini denetle','Перевірити вихідний IP','Testar IP de saída'],
     'kernel-switch': ['Update Mihomo','更新 Mihomo','更新 Mihomo','Mihomoを更新','Обновить Mihomo','به‌روزرسانی Mihomo','Cập nhật Mihomo','Actualizar Mihomo','Mihomo güncelle','Оновити Mihomo','Atualizar Mihomo'],
@@ -86,7 +82,7 @@
   }
   const button = document.querySelector('#fleet-nav') || document.createElement('button'); button.type='button'; if(!isHost&&!button.isConnected)document.querySelector('#nav')?.append(button);
   const section = isHost ? document.createElement('div') : document.querySelector('#view-fleet') || document.createElement('section');
-  if (isHost) { section.id='host-fleet-tools'; document.querySelector('#backup-tools').append(section); }
+  if (isHost) { section.id='host-fleet-tools'; document.querySelector('#migration-tools')?.append(section); }
   else { section.id='view-fleet'; section.classList.add('view'); if(!section.isConnected)document.querySelector('main.main')?.prepend(section); }
   let fleet=null, workspace;
   button.dataset.view='fleet';
@@ -98,9 +94,26 @@
     location.href=controlBase+'nodes/'+encodeURIComponent(value)+'/'+(view&&view!=='dashboard'?'#'+view:'');
     return false;
   }
+  function renderLoadingSkeleton(container,label){
+    const status=element('div',undefined,container,{className:'fleet-load-status fleet-skeleton'});
+    status.setAttribute('role','status');
+    status.setAttribute('aria-live','polite');
+    status.setAttribute('aria-busy','true');
+    element('span',label,status,{className:'visually-hidden'});
+    const stats=element('div',undefined,status,{className:'fleet-skeleton-stats'});
+    stats.setAttribute('aria-hidden','true');
+    for(let index=0;index<4;index++)element('span',undefined,stats);
+    const toolbar=element('div',undefined,status,{className:'fleet-skeleton-toolbar'});
+    toolbar.setAttribute('aria-hidden','true');
+    for(let index=0;index<3;index++)element('span',undefined,toolbar);
+    const grid=element('div',undefined,status,{className:'fleet-skeleton-grid'});
+    grid.setAttribute('aria-hidden','true');
+    for(let index=0;index<6;index++)element('span',undefined,grid);
+  }
   async function load(){
     const status=section.querySelector('.fleet-load-status');
-    if(status)status.textContent=role==='control'?'正在连接舰队服务…':'正在读取节点状态…';
+    if(status)status.setAttribute('aria-busy','true');
+    else if(!section.childElementCount)renderLoadingSkeleton(section,role==='control'?'正在连接舰队服务…':'正在读取节点状态…');
     try{fleet=await request('');render();}
     catch(error){
       section.replaceChildren();
@@ -117,8 +130,16 @@
     field.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;opacity:0';
     field.select();const copied=document.execCommand('copy');field.remove();previous?.focus();if(!copied)throw new Error('Clipboard access is unavailable');
   }
+  function cacheFleetNodes(list){
+    if(!Array.isArray(list))return;
+    try{
+      const slim=list.map(n=>({id:n.id,name:n.name,address:n.address,revoked:!!n.revoked,online:!!n.online,latencyMs:n.latencyMs||0,needsUpgrade:!!n.needsUpgrade}));
+      sessionStorage.setItem('up-fleet-nodes:'+controlBase,JSON.stringify(slim));
+    }catch{}
+  }
   function render(){
     if(role==='control'){
+      cacheFleetNodes(fleet.nodes);
       const initial = !workspace;
       workspace ||= window.UPFleetWorkspace({request,load,selectTarget,hostSettings,t,copyText,root:section,controlBase,host:isHost});
       window.UPShell?.setNodes(fleet.nodes);
@@ -157,7 +178,7 @@
     const actions=element('div',undefined,enrollment,{className:'fleet-toolbar'});
     action('join',actions,async()=>{await request('/join',{url:url.value,key:key.value,token:token.value});await load();}).className='primary-btn';
     const panel=element('div',undefined,section,{className:'fleet-block'});
-      if(fleet.managed){element('pre',JSON.stringify(fleet.status,null,2),panel,{className:'fleet-result'});action('emergency',panel,async()=>{if(await upConfirm(t('confirm'),{danger:true}))output(await request('/break-glass',{}));});}
+      if(fleet.managed){element('pre',JSON.stringify(fleet.status,null,2),panel,{className:'fleet-result'});}
       else{
         const local=element('details',undefined,panel);element('summary',t('sidecars'),local);const localJSON=element('textarea',undefined,local,{value:'[]',ariaLabel:t('sidecars')});action('refresh',local,async()=>{localJSON.value=JSON.stringify(await request('/sidecars'),null,2);});action('save',local,async()=>output(await request('/sidecars',JSON.parse(localJSON.value))));
         const nodeID=input('legacyNode',local);const file=input('import',local,'file');file.accept='.json';file.onchange=async()=>{try{const result=await request('/import/merit?nodeId='+encodeURIComponent(nodeID.value),JSON.parse(await file.files[0].text()));output(result);}catch(error){output(error.message,true);}};
@@ -168,7 +189,7 @@
   setInterval(async()=>{
     if(polling||role!=='control'||document.hidden||!(isHost?section.closest('.view.active'):section.classList.contains('active')))return;
     polling=true;
-    try{fleet=await request('');window.UPShell?.setNodes(fleet.nodes);workspace?.update(fleet);}
+    try{fleet=await request('');cacheFleetNodes(fleet.nodes);window.UPShell?.setNodes(fleet.nodes);workspace?.update(fleet);}
     catch(error){output(error.message,true);}
     finally{polling=false;}
   },15000);

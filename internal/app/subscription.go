@@ -21,6 +21,7 @@ const subscriptionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 const subscriptionPathPrefix = "/sub"
 
 type subscriptionNode struct {
+	Conf   string
 	Name   string
 	URL    string
 	Status string
@@ -63,10 +64,7 @@ type subscriptionPageData struct {
 	ShowUsageChart     bool
 	ShowSpeedLimit     bool
 	ShowResetCountdown bool
-	ShowPayment        bool
 	ShowClientGuides   bool
-	ShowSupport        bool
-	Support            subscriptionPlanSupport
 	PortalPayloadJSON  string
 }
 
@@ -101,23 +99,16 @@ type subscriptionPlanSummary struct {
 	SpeedLimitText          string
 	NextResetAt             int64
 	DailyUsage              []subscriptionPlanDailyUsage
-	Messages                []subscriptionPlanMessage
-	Support                 subscriptionPlanSupport
-	PaymentEnabled          bool
 	ShowNodes               bool
 	ShowUsageChart          bool
 	ShowSpeedLimit          bool
 	ShowResetCountdown      bool
-	ShowPayment             bool
 	ShowClientGuides        bool
 }
 
 type subscriptionPortalPayload struct {
 	PlanBasePath   string                       `json:"planBasePath"`
 	DailyUsage     []subscriptionPlanDailyUsage `json:"dailyUsage"`
-	Support        *subscriptionPlanSupport     `json:"support,omitempty"`
-	Messages       []subscriptionPlanMessage    `json:"messages"`
-	PaymentEnabled bool                         `json:"paymentEnabled"`
 	NextResetAt    int64                        `json:"nextResetAt"`
 	SpeedLimitText string                       `json:"speedLimitText"`
 }
@@ -793,27 +784,11 @@ func renderSubscriptionPageAt(w http.ResponseWriter, r *http.Request, snapshot s
 		data.ShowUsageChart = plan.ShowUsageChart
 		data.ShowSpeedLimit = plan.ShowSpeedLimit
 		data.ShowResetCountdown = plan.ShowResetCountdown
-		data.ShowPayment = plan.ShowPayment
 		data.ShowClientGuides = plan.ShowClientGuides
-		data.Support = plan.Support
-		data.ShowSupport = plan.Support.Mode != "disabled" && configuredSubscriptionPlanSupport(plan.Support)
-
-		var payloadSupport *subscriptionPlanSupport
-		if plan.Support.Mode != "disabled" {
-			supportCopy := plan.Support
-			payloadSupport = &supportCopy
-		}
 		dailyUsage := append([]subscriptionPlanDailyUsage{}, plan.DailyUsage...)
-		messages := append([]subscriptionPlanMessage{}, plan.Messages...)
-		if len(messages) > subscriptionPlanMaxMessages {
-			messages = append([]subscriptionPlanMessage{}, messages[len(messages)-subscriptionPlanMaxMessages:]...)
-		}
 		payload, err := json.Marshal(subscriptionPortalPayload{
 			PlanBasePath:   data.PlanBaseURL,
 			DailyUsage:     dailyUsage,
-			Support:        payloadSupport,
-			Messages:       messages,
-			PaymentEnabled: plan.PaymentEnabled,
 			NextResetAt:    plan.NextResetAt,
 			SpeedLimitText: plan.SpeedLimitText,
 		})
@@ -900,7 +875,11 @@ func subscriptionLinks(snapshot subscriptionSnapshot, server string) []subscript
 			itemServer = item.Server
 		}
 		if link := subscriptionShareURL(item.Inbound, item.Client, itemServer); link != "" {
-			nodes = append(nodes, subscriptionNode{Name: subscriptionNodeName(item.Inbound), URL: link, Status: item.NodeStatus})
+			var conf string
+			if item.Inbound.Type == "wireguard" {
+				conf, _ = buildWireGuardClientConfig(item.Inbound, item.Client, itemServer)
+			}
+			nodes = append(nodes, subscriptionNode{Conf: conf, Name: subscriptionNodeName(item.Inbound), URL: link, Status: item.NodeStatus})
 		}
 	}
 	nodes = append(nodes, fleetSidecarLinks(snapshot, server)...)
@@ -937,6 +916,9 @@ func subscriptionUnsupported(inbound Inbound) bool {
 }
 
 func subscriptionShareURL(inbound Inbound, client Client, server string) string {
+	if inbound.Type == "wireguard" {
+		return wgLink(inbound, client, server)
+	}
 	if subscriptionUnsupported(inbound) {
 		return ""
 	}
@@ -1098,6 +1080,9 @@ func buildMihomoSubscription(snapshot subscriptionSnapshot, server string) ([]by
 }
 
 func subscriptionProxy(inbound Inbound, client Client, server string) map[string]any {
+	if inbound.Type == "wireguard" {
+		return wgProxy(inbound, client, server, false)
+	}
 	if subscriptionUnsupported(inbound) {
 		return nil
 	}

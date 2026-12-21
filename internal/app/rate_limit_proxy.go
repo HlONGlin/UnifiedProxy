@@ -287,7 +287,7 @@ func rewriteInboundsForCoreAt(inbounds []Inbound, policies map[string]subscripti
 	for index := range inbounds {
 		inbound := inbounds[index]
 		policy, ok := policies[inbound.ID]
-		if !ok || policy.RateLimit == nil || policy.RateLimit.Engine != "userspace-relay" ||
+		if inbound.Type == "wireguard" || !ok || policy.RateLimit == nil || policy.RateLimit.Engine != "userspace-relay" ||
 			policy.RateLimit.UpMbps <= 0 && policy.RateLimit.DownMbps <= 0 {
 			continue
 		}

@@ -21,7 +21,7 @@ const (
 	maximumInboundPort       = 65535
 )
 
-var supportedInboundTypes = []string{
+var supportedInboundTypes = []string{"wireguard",
 	"mixed", "socks", "http", "redir", "tproxy", "shadowsocks", "snell",
 	"vmess", "vless", "trojan", "hysteria2", "hysteria2-realm", "tuic",
 	"shadowquic", "anytls", "mieru", "sudoku", "trusttunnel",
@@ -151,7 +151,7 @@ func inboundAddressInUse(err error) bool {
 
 func inboundBindNetworks(in Inbound) (tcp, udp bool) {
 	switch in.Type {
-	case "hysteria2", "hysteria2-realm", "tuic", "shadowquic":
+	case "wireguard", "hysteria2", "hysteria2-realm", "tuic", "shadowquic":
 		return false, true
 	case "mieru":
 		isUDP := strings.EqualFold(strings.TrimSpace(in.Mieru.Transport), "udp")
@@ -166,12 +166,15 @@ func inboundBindNetworks(in Inbound) (tcp, udp bool) {
 func (m *CoreManager) checkInboundBindLocked(in Inbound) error {
 	tcp, udp := inboundBindNetworks(in)
 	listen, _ := parseInboundListen(in.Listen)
+	if m.wg.OwnsBind(in.ID, listen, in.Port) {
+		udp = false
+	}
 	if m.relays != nil {
 		ownTCP, ownUDP := m.relays.OwnsBind(in.ID, listen, in.Port)
 		tcp = tcp && !ownTCP
 		udp = udp && !ownUDP
 	}
-	if current, ok := m.coreInbounds[in.ID]; ok && current.Port == in.Port {
+	if current, ok := m.coreInbounds[in.ID]; ok && current.Type != "wireguard" && current.Port == in.Port {
 		currentListen, _ := parseInboundListen(current.Listen)
 		if currentListen == listen {
 			ownTCP, ownUDP := inboundBindNetworks(current)

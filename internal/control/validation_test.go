@@ -1,7 +1,6 @@
 package control
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,7 +8,7 @@ import (
 	"github.com/hlonglin/unifiedproxy/internal/fleet"
 )
 
-func TestFleetCorruptStoreAndBackupFailClosed(t *testing.T) {
+func TestFleetCorruptStoreFailClosed(t *testing.T) {
 	for _, kind := range []string{"null-node", "null-task", "empty-rollout", "bad-desired"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
@@ -18,7 +17,7 @@ func TestFleetCorruptStoreAndBackupFailClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			n := enrollTest(t, s)
-			d := clone(s.disk)
+			d := cloneDiskState(s.disk)
 			d.Rollouts = map[string]*Rollout{}
 			switch kind {
 			case "null-node":
@@ -29,19 +28,6 @@ func TestFleetCorruptStoreAndBackupFailClosed(t *testing.T) {
 				d.Rollouts["bad"] = &Rollout{ID: "bad", Status: "canary", Nodes: []string{n.ID}}
 			case "bad-desired":
 				d.Nodes[n.ID].Desired = &fleet.DesiredState{NodeID: n.ID, Revision: 1}
-			}
-			data, _ := json.Marshal(struct {
-				Format   int            `json:"format"`
-				Identity fleet.Identity `json:"identity"`
-				State    diskState      `json:"state"`
-			}{1, s.Identity, d})
-			before, _ := s.Backup()
-			if err := s.Restore(data); err == nil {
-				t.Fatal("corrupt backup accepted")
-			}
-			after, _ := s.Backup()
-			if string(before) != string(after) {
-				t.Fatal("rejected backup mutated state")
 			}
 			if err := fleet.WriteJSON(filepath.Join(dir, "fleet.json"), d); err != nil {
 				t.Fatal(err)

@@ -48,7 +48,7 @@ func (s *Store) Rollout(nodes []string, kind string, payload json.RawMessage) (*
 			d.Rollouts = map[string]*Rollout{}
 		}
 		d.Rollouts[r.ID] = r
-		out = clone(r)
+		out = cloneRollout(r)
 		return nil
 	})
 	if err == nil {
@@ -95,11 +95,11 @@ func advanceRollouts(d *diskState) {
 	}
 }
 func (s *Store) Rollouts() []*Rollout {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := []*Rollout{}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*Rollout, 0, len(s.disk.Rollouts))
 	for _, r := range s.disk.Rollouts {
-		out = append(out, clone(r))
+		out = append(out, cloneRollout(r))
 	}
 	return out
 }

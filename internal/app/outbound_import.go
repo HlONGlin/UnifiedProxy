@@ -57,6 +57,11 @@ func convertOutboundInput(input mihomoYAMLParseRequest) ([]MihomoOutbound, []byt
 		data, err := mihomoOutboundYAML([]MihomoOutbound{item})
 		return []MihomoOutbound{item}, data, err
 	}
+	raw := strings.TrimSpace(input.YAML)
+	if input.Link == "" && isWGInput(raw) {
+		input.Link = raw
+		input.Preview = false
+	}
 	if input.Preview {
 		items, err := previewMihomoOutboundYAML(input.YAML)
 		return items, []byte(input.YAML), err
@@ -333,8 +338,26 @@ func nativeOutbound(mapping map[string]any) (MihomoOutbound, error) {
 	return item, err
 }
 
+func isWGInput(s string) bool {
+	s = strings.ToLower(s)
+	return strings.HasPrefix(s, "[interface]") || strings.HasPrefix(s, "wg://") || strings.HasPrefix(s, "wireguard://")
+}
 func parseMihomoShareLink(link string) ([]MihomoOutbound, error) {
 	link = strings.TrimSpace(link)
+	if len(link) <= 64*1024 && isWGInput(link) {
+		mapping, err := convert.WireGuard(link)
+		if err != nil {
+			return nil, err
+		}
+		item, err := nativeOutbound(mapping)
+		if err != nil {
+			return nil, err
+		}
+		if err = validateWireGuardOutbound(item); err != nil {
+			return nil, err
+		}
+		return []MihomoOutbound{item}, nil
+	}
 	if link == "" || len(link) > 64*1024 || strings.ContainsAny(link, "\r\n") {
 		return nil, fmt.Errorf("请填入一条有效的节点分享链接")
 	}

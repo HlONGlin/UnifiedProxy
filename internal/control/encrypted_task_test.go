@@ -10,7 +10,7 @@ import (
 	"github.com/hlonglin/unifiedproxy/internal/fleet"
 )
 
-func TestEncryptedCredentialTasksStayCiphertextInStoreAndBackup(t *testing.T) {
+func TestEncryptedCredentialTasksStayCiphertextInStore(t *testing.T) {
 	store, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -48,8 +48,7 @@ func TestEncryptedCredentialTasksStayCiphertextInStoreAndBackup(t *testing.T) {
 		t.Fatal("encrypted payload was exposed in task history")
 	}
 	for label, content := range map[string][]byte{
-		"state":  func() []byte { data, _ := os.ReadFile(store.path); return data }(),
-		"backup": func() []byte { data, _ := store.Backup(); return data }(),
+		"state": func() []byte { data, _ := os.ReadFile(store.path); return data }(),
 	} {
 		if bytes.Contains(content, plaintext) || bytes.Contains(content, []byte("never-store-this-token")) || bytes.Contains(content, []byte("cloudflareToken")) {
 			t.Fatalf("%s contains plaintext Cloudflare credentials", label)

@@ -8,6 +8,11 @@
   const body = document.querySelector('.canvas-body');
   const commitPill = document.querySelector('#commit-pill');
   let nodes = [];
+  const cacheKey = 'up-fleet-nodes:' + controlBase;
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(cacheKey) || 'null');
+    if (Array.isArray(cached)) nodes = cached.filter(node => node && !node.revoked);
+  } catch {}
   let currentTitle = '';
   let switching = false;
   app.workspaceBase = panelBase();
@@ -105,6 +110,7 @@
       }
       app.workspaceSwitching = true;
       body.inert = true;
+      body.classList.add('is-switching');
       commitPill.inert = true;
       switcherButton.setAttribute('aria-busy', 'true');
       const response = await fetch(target + 'api/state', {headers:{Accept:'application/json'}});
@@ -148,6 +154,7 @@
       switching = false;
       app.workspaceSwitching = false;
       body.inert = false;
+      body.classList.remove('is-switching');
       commitPill.inert = false;
       switcherButton.removeAttribute('aria-busy');
     }
@@ -209,10 +216,14 @@
 
   async function loadNodes() {
     try {
-      const response = await fetch(controlBase + 'api/fleet', {headers:{Accept:'application/json'}});
+      let response = await fetch(controlBase + 'api/fleet/nodes', {headers:{Accept:'application/json'}});
+      if (response.status === 405 || response.status === 404) {
+        response = await fetch(controlBase + 'api/fleet', {headers:{Accept:'application/json'}});
+      }
       if (!response.ok) return;
       const payload = await response.json();
       nodes = ((payload.data ?? payload).nodes || []).filter(node => !node.revoked);
+      try { sessionStorage.setItem(cacheKey, JSON.stringify(nodes)); } catch {}
       render();
       renderNodes();
     } catch {}

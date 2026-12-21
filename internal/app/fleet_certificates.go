@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -673,6 +674,55 @@ func (a *App) handleFleetCertificates(w http.ResponseWriter, r *http.Request, ac
 	writeJSON(w, 200, apiResponse{OK: true, Data: c})
 }
 
+func fleetCertificateRenewalThreshold(c fleetCertificate) time.Duration {
+	if net.ParseIP(c.Domain) != nil {
+		return 24 * time.Hour
+	}
+	return 30 * 24 * time.Hour
+}
+
+func (f *fleetConsole) renewDueFleetCertificates(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	certs, err := f.certificates()
+	if err != nil {
+		return err
+	}
+	due := false
+	for _, certificate := range certs {
+		if certificate.Automatic && time.Until(certificate.ExpiresAt) <= fleetCertificateRenewalThreshold(certificate) {
+			due = true
+			break
+		}
+	}
+	if !due {
+		return nil
+	}
+	changed := false
+	for name, certificate := range certs {
+		if !certificate.Automatic || time.Until(certificate.ExpiresAt) > fleetCertificateRenewalThreshold(certificate) {
+			continue
+		}
+		changed = true
+		job, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		updated, err := f.acquireCertificate(job, certificate, true, fleetDNSCredentials{})
+		cancel()
+		if err == nil {
+			err = f.distributeCertificate(updated)
+		}
+		if err != nil {
+			certificate.LastError = err.Error()
+			certs[name] = certificate
+		} else {
+			certs[name] = updated
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return f.saveCertificates(certs)
+}
+
 func (a *App) renewFleetCertificates(ctx context.Context) {
 	ticker := time.NewTicker(6 * time.Hour)
 	defer ticker.Stop()
@@ -682,35 +732,11 @@ func (a *App) renewFleetCertificates(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		f := a.fleet
-		f.mu.Lock()
-		certs, err := f.certificates()
-		if err != nil {
-			f.mu.Unlock()
+		if a.fleet == nil {
 			continue
 		}
-		for name, c := range certs {
-			threshold := 30 * 24 * time.Hour
-			if net.ParseIP(c.Domain) != nil {
-				threshold = 24 * time.Hour
-			}
-			if !c.Automatic || time.Until(c.ExpiresAt) > threshold {
-				continue
-			}
-			job, cancel := context.WithTimeout(ctx, 10*time.Minute)
-			updated, err := f.acquireCertificate(job, c, true, fleetDNSCredentials{})
-			cancel()
-			if err == nil {
-				err = f.distributeCertificate(updated)
-			}
-			if err != nil {
-				c.LastError = err.Error()
-				certs[name] = c
-			} else {
-				certs[name] = updated
-			}
+		if err := a.fleet.renewDueFleetCertificates(ctx); err != nil {
+			log.Printf("fleet certificate renewal: %v", err)
 		}
-		_ = f.saveCertificates(certs)
-		f.mu.Unlock()
 	}
 }

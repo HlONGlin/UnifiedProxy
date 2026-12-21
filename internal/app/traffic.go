@@ -91,6 +91,13 @@ func (m *CoreManager) monitorTraffic() {
 		}
 		snapshot, err := m.coreGet("/connections")
 		if err != nil {
+			m.mu.Lock()
+			if !m.fleetApplying && m.collectWGLocked() {
+				_ = m.saveLocked()
+				m.flushExternalTrafficLocked(time.Now())
+			}
+			m.mu.Unlock()
+			m.enforceClientLimits()
 			continue
 		}
 		m.applyTrafficSnapshot(snapshot)
@@ -102,6 +109,7 @@ func (m *CoreManager) enforceClientLimits() {
 	m.mu.Lock()
 	now := time.Now().UnixMilli()
 	newlyDepleted := false
+	wgChanged := false
 	activeKeys := map[string]bool{}
 	for _, inbound := range m.state.Inbounds {
 		// An inbound over its own quota or past its expiry loses its listener,
@@ -110,7 +118,11 @@ func (m *CoreManager) enforceClientLimits() {
 			activeKeys[inbound.ID] = true
 			if inbound.Enabled && !m.enforcedClients[inbound.ID] {
 				m.enforcedClients[inbound.ID] = true
-				newlyDepleted = true
+				if inbound.Type == "wireguard" {
+					wgChanged = true
+				} else {
+					newlyDepleted = true
+				}
 				m.addLogLocked(fmt.Sprintf("Inbound %s 已到期或耗尽，正在停止它的监听", inbound.Name))
 			}
 		}
@@ -120,7 +132,11 @@ func (m *CoreManager) enforceClientLimits() {
 				activeKeys[key] = true
 				if client.Enabled && !m.enforcedClients[key] {
 					m.enforcedClients[key] = true
-					newlyDepleted = true
+					if inbound.Type == "wireguard" {
+						wgChanged = true
+					} else {
+						newlyDepleted = true
+					}
 					m.addLogLocked(fmt.Sprintf("客户端 %s/%s 已到期或耗尽，正在应用认证变更", inbound.Name, client.Name))
 				}
 			}
@@ -133,6 +149,9 @@ func (m *CoreManager) enforceClientLimits() {
 	}
 	running := m.runningLocked()
 	m.mu.Unlock()
+	if wgChanged && running {
+		m.syncWireGuard()
+	}
 	if newlyDepleted && running {
 		go func() {
 			if err := m.restartCore(); err != nil {
@@ -159,7 +178,7 @@ func (m *CoreManager) applyTrafficSnapshot(snapshot any) {
 	if m.fleetApplying {
 		return
 	}
-	changed := false
+	changed := m.collectWGLocked()
 	basics := effectiveMihomoBasics(m.state)
 	var outboundTraffic map[string]TrafficStats
 	if basics.OutboundUploadStatistics || basics.OutboundDownloadStatistics {
@@ -461,9 +480,14 @@ func (a *App) handleClients(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (m *CoreManager) saveClient(inboundID string, client Client) error {
+func (m *CoreManager) saveClient(inboundID string, client Client) (result error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		if result == nil {
+			result = m.syncWireGuard()
+		}
+	}()
 	if err := stageClient(&m.state, inboundID, client); err != nil {
 		return err
 	}
@@ -494,6 +518,32 @@ func stageClient(state *State, inboundID string, client Client) error {
 		inbound := &state.Inbounds[inboundIndex]
 		if inbound.ID != inboundID {
 			continue
+		}
+		if inbound.Type == "wireguard" {
+			next := *inbound
+			next.Clients = append([]Client(nil), inbound.Clients...)
+			idx := len(next.Clients)
+			for i, c := range next.Clients {
+				if c.ID == client.ID {
+					idx = i
+					client.CreatedAt = c.CreatedAt
+					client.Traffic = c.Traffic
+					client.FirstOnline = c.FirstOnline
+					client.LastOnline = c.LastOnline
+					carryClientSchedule(c, &client, time.Now())
+					break
+				}
+			}
+			if idx == len(next.Clients) {
+				next.Clients = append(next.Clients, client)
+			} else {
+				next.Clients[idx] = client
+			}
+			if err := normalizeWG(&next); err != nil {
+				return err
+			}
+			*inbound = next
+			return nil
 		}
 		if singleSecretType(inbound.Type) && len(inbound.Clients) > 0 {
 			if len(inbound.Clients) > 1 {
@@ -543,9 +593,14 @@ func stageClient(state *State, inboundID string, client Client) error {
 	return fmt.Errorf("Inbound 不存在")
 }
 
-func (m *CoreManager) deleteClient(inboundID, clientID string) error {
+func (m *CoreManager) deleteClient(inboundID, clientID string) (result error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		if result == nil {
+			result = m.syncWireGuard()
+		}
+	}()
 	if err := stageClientDeletion(&m.state, inboundID, clientID); err != nil {
 		return err
 	}
@@ -589,6 +644,7 @@ func (a *App) handleTrafficReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.manager.mu.Lock()
+	a.manager.collectWGLocked()
 	if input.All || input.InboundsOnly || input.ClientsOnly {
 		if input.All || input.InboundsOnly {
 			a.manager.state.Traffic.Up, a.manager.state.Traffic.Down = 0, 0
@@ -628,6 +684,7 @@ func (a *App) handleTrafficReset(w http.ResponseWriter, r *http.Request) {
 	}
 	err := a.manager.saveLocked()
 	a.manager.mu.Unlock()
+	a.manager.syncWireGuard()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Message: a.tr(err.Error())})
 		return

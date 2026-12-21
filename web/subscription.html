@@ -46,7 +46,6 @@
         <div><span data-i18n="usage">Usage</span><strong>{{.Usage}} <span>/ {{.Total}}</span></strong></div>
         <div class="quota-actions">
           <span class="status" id="status-value" data-value="{{.Status}}">{{.Status}}</span>
-          {{if .ShowPayment}}<button class="primary-btn quota-pay-btn{{if eq .Status "Suspended"}} quota-attention{{end}}" id="payment-open" type="button" data-i18n="paymentOpen">Refresh / Renew</button>{{end}}
         </div>
       </div>
       {{if .QuotaLimited}}<meter min="0" max="100" value="{{.QuotaPercent}}" aria-labelledby="quota-label"></meter>{{end}}
@@ -57,12 +56,6 @@
         {{if .SpeedLimitText}}<span class="meta-pill" id="speed-limit-spec"><span class="meta-label" data-i18n="speedLimit">Speed limit</span><strong>{{.SpeedLimitText}}</strong></span>{{end}}
         {{if .NextResetAt}}<span class="meta-pill" id="reset-countdown" data-next-reset="{{.NextResetAt}}"><span class="meta-label" data-i18n="nextReset">Next reset</span><strong id="reset-countdown-value"></strong></span>{{end}}
       </div>
-      {{if and .ShowPayment (eq .Status "Suspended")}}
-      <div class="quota-payment-cta">
-        <strong data-i18n="quotaExhaustedTitle">Traffic exhausted</strong>
-        <span data-i18n="quotaExhaustedHint">Your quota is used up. Refresh now to restore access.</span>
-      </div>
-      {{end}}
       {{end}}
     </section>
 
@@ -138,36 +131,6 @@
     </details>
     {{end}}
 
-    {{if .ShowSupport}}
-    <section class="portal-panel support-panel" id="support-panel">
-      <div class="support-main">
-        <h2>{{if .Support.Title}}{{.Support.Title}}{{else}}<span data-i18n="supportTitle">Dedicated support</span>{{end}}</h2>
-        {{if .Support.ContactText}}<p class="pre-line support-text">{{.Support.ContactText}}</p>{{end}}
-        {{if .Support.Hours}}<p class="support-hours"><span data-i18n="serviceHours">Service hours</span><span>{{.Support.Hours}}</span></p>{{end}}
-        <a class="outline-btn support-link" id="support-link" target="_blank" rel="noopener noreferrer" hidden data-i18n="contactSupport">Contact support</a>
-      </div>
-      <div class="support-qr" id="support-qr-box" hidden>
-        <img id="support-qr-image" alt="" hidden>
-        <div class="qr support-qr-canvas" id="support-qr-canvas-wrap" hidden><canvas id="support-qr"></canvas></div>
-      </div>
-      {{if .Support.AllowMessages}}
-      <div class="message-board" id="message-board">
-        <div class="section-head">
-          <h3 data-i18n="messages">Messages</h3>
-          <span class="section-hint" data-i18n="messageRateHint">Up to 5 messages per minute</span>
-        </div>
-        <div class="message-list" id="message-list" aria-live="polite"></div>
-        <form class="message-form" id="message-form">
-          <label class="sr-only" for="message-input" data-i18n="messageInputLabel">Message</label>
-          <textarea id="message-input" name="content" maxlength="500" rows="2" placeholder="Write a message..." data-i18n-placeholder="messagePlaceholder"></textarea>
-          <button class="primary-btn" id="message-send" type="submit" data-i18n="sendMessage">Send</button>
-        </form>
-        <p class="form-status" id="message-status" role="status" aria-live="polite"></p>
-      </div>
-      {{end}}
-    </section>
-    {{end}}
-
     <table>
       <tr><td data-i18n="subscriptionId">Subscription ID</td><td>{{.Token}}</td></tr>
       <tr><td data-i18n="downloaded">Downloaded</td><td>{{.Downloaded}}</td></tr>
@@ -179,7 +142,12 @@
       {{range .Nodes}}<article class="node">
         <div class="node-head"><strong>{{.Name}}</strong><span class="status" data-i18n="{{if .Status}}{{.Status}}{{else}}Unknown{{end}}">{{if .Status}}{{.Status}}{{else}}Unknown{{end}}</span></div>
         <code class="node-url">{{.URL}}</code>
+        {{if .Conf}}<div class="wg-tools" data-conf="{{.Conf}}" data-name="{{.Name}}">{{end}}
         <button class="node-copy outline-btn" type="button" data-copy="{{.URL}}" data-i18n="copyLink">Copy link</button>
+        {{if .Conf}}
+          <button class="node-copy outline-btn wg-save" type="button" data-i18n="wgSave">Download .conf</button>
+          <button class="node-copy outline-btn wg-scan" type="button" data-i18n="wgScan">Scan with WireGuard</button>
+        </div>{{end}}
       </article>{{end}}
     </section>{{end}}{{end}}
 
@@ -187,64 +155,16 @@
     <footer class="portal-footer"><p class="pre-line">{{.CustomFooter}}</p></footer>
     {{end}}{{end}}
   </main>
-
-  {{if .ShowPayment}}
-  <dialog class="portal-payment-dialog" id="payment-modal" aria-labelledby="payment-title">
-    <div class="payment-dialog-head">
-      <div><h2 id="payment-title" data-i18n="paymentTitle">Payment and refresh</h2><p class="section-hint" id="payment-notice" hidden></p></div>
-      <button class="gear payment-close" id="payment-close" type="button" aria-label="Close">×</button>
-    </div>
-    <div class="payment-dialog-body">
-      <p class="payment-loading" id="payment-loading" data-i18n="loading">Loading…</p>
-      <div class="payment-error" id="payment-error" role="alert" hidden></div>
-      <section id="payment-step-select" hidden>
-        <div class="payment-offline" id="payment-offline-select" hidden><span data-i18n="listenerOfflineHint">Automatic detection is offline. After paying, submit the order for manual review.</span></div>
-        <h3 data-i18n="choosePackage">Choose a package</h3>
-        <div class="payment-skus" id="payment-skus"></div>
-        <h3 data-i18n="chooseChannel">Choose payment method</h3>
-        <div class="payment-channels" id="payment-channels"></div>
-        <div class="payment-step-actions"><button class="primary-btn" id="payment-create" type="button" data-i18n="createOrder">Create order</button></div>
-      </section>
-      <section id="payment-step-pay" hidden>
-        <div class="payment-pay-grid">
-          <div class="payment-qr-wrap">
-            <img id="payment-qr-image" alt="" hidden>
-            <div class="qr payment-qr-canvas" id="payment-qr-canvas-wrap" hidden><canvas id="payment-qr-canvas"></canvas></div>
-            <p id="payment-qr-empty" class="section-hint" data-i18n="qrUnavailable" hidden>Collection QR is unavailable</p>
-          </div>
-          <div class="payment-details">
-            <span class="payment-label" data-i18n="payExact">Please pay exactly</span>
-            <strong class="payment-amount" id="payment-amount"></strong>
-            <dl class="payment-facts">
-              <div><dt data-i18n="confirmCode">Confirmation code</dt><dd class="payment-confirm-code" id="payment-confirm-code"></dd></div>
-              <div><dt data-i18n="orderExpires">Order expires in</dt><dd id="payment-countdown"></dd></div>
-              <div><dt data-i18n="orderNumber">Order number</dt><dd id="payment-order-no"></dd></div>
-            </dl>
-            <div class="payment-offline" id="payment-offline" hidden><span data-i18n="listenerOfflineHint">Automatic detection is offline. After paying, submit the order for manual review.</span></div>
-            <div class="payment-status-box" id="payment-status-message" role="status" aria-live="polite"></div>
-          </div>
-        </div>
-        <div class="payment-claim-box" id="payment-claim-box" hidden>
-          <label for="payment-claim-note" data-i18n="claimNoteLabel">Payment note (optional)</label>
-          <textarea id="payment-claim-note" maxlength="200" rows="2" placeholder="Payment time or last 4 digits" data-i18n-placeholder="claimNotePlaceholder"></textarea>
-          <button class="primary-btn" id="payment-claim" type="button" data-i18n="manualClaim">I have paid, request manual review</button>
-        </div>
-        <div class="payment-step-actions">
-          <button class="outline-btn" id="payment-new-order" type="button" data-i18n="chooseAnother">Choose another package</button>
-        </div>
-      </section>
-      <section id="payment-step-success" class="payment-success" hidden>
-        <h3 data-i18n="paymentSuccess">Payment confirmed</h3>
-        <p id="payment-success-summary"></p>
-        <p class="section-hint" data-i18n="paymentReloadHint">Refreshing your subscription…</p>
-      </section>
-      <details class="portal-guides payment-history" id="payment-history">
-        <summary data-i18n="paymentHistory">Payment history</summary>
-        <div class="payment-history-list" id="payment-history-list"></div>
-      </details>
+  <dialog id="wg-dialog" aria-labelledby="wg-name">
+    <div class="wg-dialog-header"><strong id="wg-name"></strong><form method="dialog"><button class="gear" aria-label="Close">×</button></form></div>
+    <p data-i18n="wgHelp">Scan with the WireGuard app or import the .conf file.</p>
+    <canvas id="wg-canvas"></canvas>
+    <pre tabindex="0" id="wg-config"></pre>
+    <div class="wg-tools">
+      <button type="button" class="node-copy outline-btn" id="wg-copy" data-i18n="wgCopy">Copy configuration</button>
+      <button type="button" class="node-copy outline-btn wg-save" id="wg-save" data-i18n="wgSave">Download .conf</button>
     </div>
   </dialog>
-  {{end}}
 
   <div class="copy-toast" id="copy-toast" role="status" aria-live="polite">
     <span class="toast-icon" aria-hidden="true"><svg class="sf-symbol" viewBox="64 64 896 896" fill="currentColor"><path d="M699 353h-46.9c-10.2 0-19.9 4.9-25.9 13.3L469 584.3l-71.2-98.8c-6-8.3-15.6-13.3-25.9-13.3H325c-6.5 0-10.3 7.4-6.5 12.7l124.6 172.8a31.8 31.8 0 0 0 51.7 0l210.6-292c3.9-5.3.1-12.7-6.4-12.7z"/><path d="M512 64C264.6 64 64 264.6 64 512s200.6 448 448 448 448-200.6 448-448S759.4 64 512 64zm0 820c-205.4 0-372-166.6-372-372s166.6-372 372-372 372 166.6 372 372-166.6 372-372 372z"/></svg></span>
@@ -274,30 +194,27 @@
     const messages={
       en:{
         title:'Subscription info',settings:'Panel Settings',dark:'Dark',language:'Language',subscription:'Subscription',subscriptionId:'Subscription ID',status:'Status',downloaded:'Downloaded',uploaded:'Uploaded',usage:'Usage',totalQuota:'Total quota',lastOnline:'Last Online',expiry:'Expiry',Unlimited:'Unlimited',Active:'Active',Suspended:'Suspended',Expired:'Expired',Never:'Never','No expiry':'No expiry',copied:'Copied',Online:'Online',Offline:'Offline',Pending:'Pending',Unknown:'Unknown',copyLink:'Copy link',importCaesar:'Import to Clash Caesar',
-        remaining:'Remaining',speedLimit:'Speed limit',nextReset:'Next reset',paymentOpen:'Refresh / Renew',quotaExhaustedTitle:'Traffic exhausted',quotaExhaustedHint:'Your quota is used up. Refresh now to restore access.',
+        remaining:'Remaining',speedLimit:'Speed limit',nextReset:'Next reset',
         usageTrend:'Usage trend',usageTrendHint:'Daily upload and download over the last 30 days',chartHint:'Hover or tap a bar to see that day’s usage.',noUsageData:'No usage recorded in the last 30 days.',
         quickImport:'Quick import',quickImportHint:'Open a supported client with this subscription link.',
         clientGuides:'Client setup guide',guideStep1Title:'Copy or scan',guideStep1Body:'Copy the subscription URL or scan the QR code above.',guideStep2Title:'Import into your client',guideStep2Body:'Open a supported client and import the subscription link.',guideStep3Title:'Keep it updated',guideStep3Body:'Refresh the subscription in the client whenever your plan changes.',
-        supportTitle:'Dedicated support',serviceHours:'Service hours',contactSupport:'Contact support',messages:'Messages',messageRateHint:'Up to 5 messages per minute',noMessages:'No messages yet.',youSender:'You',supportSender:'Support',messageInputLabel:'Message',messagePlaceholder:'Write a message...',sendMessage:'Send',messageSent:'Message sent.',messageEmpty:'Write a message first.',messageTooLong:'Messages must be 500 characters or fewer.',messageRateLimited:'Too many messages. Please try again later.',messageSendFailed:'Message could not be sent.',
-        paymentTitle:'Payment and refresh',loading:'Loading…',listenerOfflineHint:'Automatic detection is offline. After paying, submit the order for manual review.',choosePackage:'Choose a package',chooseChannel:'Choose payment method',alipay:'Alipay',wechat:'WeChat',createOrder:'Create order',payExact:'Please pay exactly',confirmCode:'Confirmation code',orderExpires:'Order expires in',orderNumber:'Order number',qrUnavailable:'Collection QR is unavailable',manualClaim:'I have paid, request manual review',claimNoteLabel:'Payment note (optional)',claimNotePlaceholder:'Payment time or last 4 digits',chooseAnother:'Choose another package',paymentSuccess:'Payment confirmed',paymentReloadHint:'Refreshing your subscription…',paymentHistory:'Payment history',actionResetTraffic:'Refresh current usage',actionAddTraffic:'Add traffic',actionExtendExpiry:'Extend expiry',actionExtendAndReset:'Extend expiry and refresh usage',gbUnit:'GB',daysUnit:'days',statusPending:'Pending payment',statusPaid:'Paid',statusFulfilled:'Fulfilled',statusExpired:'Expired',statusCancelled:'Cancelled',statusManualReview:'Manual review',paymentDisabled:'Payment is currently disabled.',paymentNoSKUs:'No packages are available for this subscription.',paymentNoChannels:'No payment channel is available.',paymentCreateFailed:'The order could not be created.',paymentClaimFailed:'The manual review request could not be submitted.',paymentClaimSubmitted:'Submitted for manual review. You can keep this window open while an administrator checks it.',paymentChooseRequired:'Choose a package and payment method first.',paymentLoadFailed:'Payment information could not be loaded.',paymentWaiting:'Waiting for payment confirmation…',paymentProcessing:'Payment received. Applying your plan update…',paymentSuccessDefault:'Your subscription has been updated.',orderExpired:'This order has expired.',expiresIn:'Expires in',resettingSoon:'Resetting soon',noOrders:'No payment history yet.',durationDay:'d',durationHour:'h',durationMinute:'m',durationSecond:'s'
+        resettingSoon:'Resetting soon',durationDay:'d',durationHour:'h',durationMinute:'m',durationSecond:'s'
       },
       'zh-CN':{
         title:'订阅信息',settings:'面板设置',dark:'暗色',language:'语言',subscription:'订阅',subscriptionId:'订阅 ID',status:'状态',downloaded:'已下载',uploaded:'已上传',usage:'已用流量',totalQuota:'总流量',lastOnline:'最后在线',expiry:'到期时间',Unlimited:'不限量',Active:'有效',Suspended:'已停用',Expired:'已过期',Never:'从未在线','No expiry':'永不过期',copied:'已复制',Online:'在线',Offline:'离线',Pending:'待应用',Unknown:'未知',copyLink:'复制链接',importCaesar:'导入到 Clash Caesar',
-        remaining:'剩余流量',speedLimit:'限速规格',nextReset:'下次重置',paymentOpen:'刷新流量 / 续费',quotaExhaustedTitle:'流量已用尽',quotaExhaustedHint:'当前流量额度已耗尽，点击立即刷新恢复可用。',
+        remaining:'剩余流量',speedLimit:'限速规格',nextReset:'下次重置',
         usageTrend:'近 30 天用量趋势',usageTrendHint:'每日上行与下行总流量',chartHint:'悬停或点击柱状图查看当日用量。',noUsageData:'近 30 天暂无用量记录。',
         quickImport:'一键导入',quickImportHint:'使用当前订阅链接直接唤起受支持的客户端。',
         clientGuides:'客户端导入指引',guideStep1Title:'复制或扫码',guideStep1Body:'复制上方订阅地址，或扫描二维码。',guideStep2Title:'导入客户端',guideStep2Body:'打开受支持的客户端并导入订阅链接。',guideStep3Title:'及时更新订阅',guideStep3Body:'方案变更后，在客户端中刷新订阅即可。',
-        supportTitle:'专属客服',serviceHours:'服务时间',contactSupport:'联系客服',messages:'页内留言',messageRateHint:'每分钟最多发送 5 条',noMessages:'暂无留言。',youSender:'我',supportSender:'客服',messageInputLabel:'留言内容',messagePlaceholder:'输入留言内容...',sendMessage:'发送',messageSent:'留言已发送。',messageEmpty:'请先输入留言内容。',messageTooLong:'留言不得超过 500 个字符。',messageRateLimited:'发送过于频繁，请稍后再试。',messageSendFailed:'留言发送失败。',
-        paymentTitle:'支付刷新订阅流量',loading:'加载中…',listenerOfflineHint:'当前自动识别离线，付款后可点击下方按钮提交人工核对。',choosePackage:'选择刷新套餐',chooseChannel:'选择支付方式',alipay:'支付宝',wechat:'微信',createOrder:'创建订单',payExact:'请务必准确支付',confirmCode:'确认码',orderExpires:'订单剩余时间',orderNumber:'订单号',qrUnavailable:'暂未配置收款码',manualClaim:'我已付款，申请人工核对',claimNoteLabel:'付款备注（可选）',claimNotePlaceholder:'付款时间或后四位',chooseAnother:'选择其他套餐',paymentSuccess:'支付已确认',paymentReloadHint:'正在刷新当前订阅页…',paymentHistory:'历史支付与刷新记录',actionResetTraffic:'刷新本期已用流量',actionAddTraffic:'叠加流量包',actionExtendExpiry:'延长到期时间',actionExtendAndReset:'续期并刷新流量',gbUnit:'GB',daysUnit:'天',statusPending:'待支付',statusPaid:'已支付',statusFulfilled:'已履约',statusExpired:'已过期',statusCancelled:'已取消',statusManualReview:'人工核对中',paymentDisabled:'支付功能当前已关闭。',paymentNoSKUs:'当前订阅暂无可购买套餐。',paymentNoChannels:'当前暂无可用的支付渠道。',paymentCreateFailed:'创建订单失败。',paymentClaimFailed:'提交人工核对失败。',paymentClaimSubmitted:'已提交人工核对，请保持窗口打开等待管理员确认。',paymentChooseRequired:'请先选择套餐和支付方式。',paymentLoadFailed:'支付信息加载失败。',paymentWaiting:'等待支付确认…',paymentProcessing:'已收到支付，正在应用方案更新…',paymentSuccessDefault:'订阅已更新。',orderExpired:'订单已过期。',expiresIn:'剩余',resettingSoon:'即将重置',noOrders:'暂无支付记录。',durationDay:'天',durationHour:'小时',durationMinute:'分',durationSecond:'秒'
+        resettingSoon:'即将重置',durationDay:'天',durationHour:'小时',durationMinute:'分',durationSecond:'秒'
       },
       'zh-TW':{
         title:'訂閱資訊',settings:'面板設定',dark:'深色',language:'語言',subscription:'訂閱',subscriptionId:'訂閱 ID',status:'狀態',downloaded:'已下載',uploaded:'已上傳',usage:'已用流量',totalQuota:'總流量',lastOnline:'最後上線',expiry:'到期時間',Unlimited:'不限流量',Active:'有效',Suspended:'已停用',Expired:'已過期',Never:'從未上線','No expiry':'永不過期',copied:'已複製',Online:'上線',Offline:'離線',Pending:'待套用',Unknown:'未知',copyLink:'複製連結',importCaesar:'匯入到 Clash Caesar',
-        remaining:'剩餘流量',speedLimit:'限速規格',nextReset:'下次重設',paymentOpen:'重新整理流量 / 續費',quotaExhaustedTitle:'流量已用盡',quotaExhaustedHint:'目前流量額度已耗盡，點擊立即重新整理恢復可用。',
+        remaining:'剩餘流量',speedLimit:'限速規格',nextReset:'下次重設',
         usageTrend:'近 30 天用量趨勢',usageTrendHint:'每日上行與下行總流量',chartHint:'將游標移至或點擊長條圖查看當日用量。',noUsageData:'近 30 天尚無用量紀錄。',
         quickImport:'一鍵匯入',quickImportHint:'使用目前訂閱連結直接開啟支援的用戶端。',
         clientGuides:'用戶端匯入指引',guideStep1Title:'複製或掃碼',guideStep1Body:'複製上方訂閱網址，或掃描 QR Code。',guideStep2Title:'匯入用戶端',guideStep2Body:'開啟支援的用戶端並匯入訂閱連結。',guideStep3Title:'適時更新訂閱',guideStep3Body:'方案變更後，在用戶端中重新整理訂閱即可。',
-        supportTitle:'專屬客服',serviceHours:'服務時間',contactSupport:'聯絡客服',messages:'頁內留言',messageRateHint:'每分鐘最多傳送 5 則',noMessages:'尚無留言。',youSender:'我',supportSender:'客服',messageInputLabel:'留言內容',messagePlaceholder:'輸入留言內容...',sendMessage:'傳送',messageSent:'留言已傳送。',messageEmpty:'請先輸入留言內容。',messageTooLong:'留言不得超過 500 個字元。',messageRateLimited:'傳送過於頻繁，請稍後再試。',messageSendFailed:'留言傳送失敗。',
-        paymentTitle:'付款重新整理訂閱流量',loading:'載入中…',listenerOfflineHint:'目前自動辨識離線，付款後可點擊下方按鈕提交人工核對。',choosePackage:'選擇重新整理方案',chooseChannel:'選擇付款方式',alipay:'支付寶',wechat:'微信',createOrder:'建立訂單',payExact:'請務必準確付款',confirmCode:'確認碼',orderExpires:'訂單剩餘時間',orderNumber:'訂單編號',qrUnavailable:'尚未設定收款碼',manualClaim:'我已付款，申請人工核對',claimNoteLabel:'付款備註（選填）',claimNotePlaceholder:'付款時間或後四位',chooseAnother:'選擇其他方案',paymentSuccess:'付款已確認',paymentReloadHint:'正在重新整理目前訂閱頁…',paymentHistory:'歷史付款與重新整理紀錄',actionResetTraffic:'重新整理本期已用流量',actionAddTraffic:'疊加流量包',actionExtendExpiry:'延長到期時間',actionExtendAndReset:'續期並重新整理流量',gbUnit:'GB',daysUnit:'天',statusPending:'待付款',statusPaid:'已付款',statusFulfilled:'已履約',statusExpired:'已過期',statusCancelled:'已取消',statusManualReview:'人工核對中',paymentDisabled:'付款功能目前已關閉。',paymentNoSKUs:'目前訂閱暫無可購買方案。',paymentNoChannels:'目前暫無可用的付款管道。',paymentCreateFailed:'建立訂單失敗。',paymentClaimFailed:'提交人工核對失敗。',paymentClaimSubmitted:'已提交人工核對，請保持視窗開啟等待管理員確認。',paymentChooseRequired:'請先選擇方案與付款方式。',paymentLoadFailed:'付款資訊載入失敗。',paymentWaiting:'等待付款確認…',paymentProcessing:'已收到付款，正在套用方案更新…',paymentSuccessDefault:'訂閱已更新。',orderExpired:'訂單已過期。',expiresIn:'剩餘',resettingSoon:'即將重設',noOrders:'尚無付款紀錄。',durationDay:'天',durationHour:'小時',durationMinute:'分',durationSecond:'秒'
+        resettingSoon:'即將重設',durationDay:'天',durationHour:'小時',durationMinute:'分',durationSecond:'秒'
       },
       ja:{title:'サブスクリプション情報',settings:'パネル設定',dark:'ダーク',language:'言語',subscription:'サブスクリプション',subscriptionId:'サブスクリプション ID',status:'ステータス',downloaded:'ダウンロード',uploaded:'アップロード',usage:'使用量',totalQuota:'総通信量',lastOnline:'最終オンライン',expiry:'有効期限',Unlimited:'無制限',Active:'有効',Expired:'期限切れ',Never:'接続歴なし','No expiry':'無期限',copied:'コピー済み',Online:'オンライン',Offline:'オフライン',Pending:'適用待ち',Unknown:'不明',copyLink:'リンクをコピー',importCaesar:'Clash Caesar にインポート'},
       ru:{title:'Информация о подписке',settings:'Настройки панели',dark:'Тёмная',language:'Язык',subscription:'Подписка',subscriptionId:'ID подписки',status:'Статус',downloaded:'Загружено',uploaded:'Отправлено',usage:'Использовано',totalQuota:'Общий лимит',lastOnline:'Последний онлайн',expiry:'Срок действия',Unlimited:'Без ограничений',Active:'Активна',Expired:'Истекла',Never:'Никогда','No expiry':'Без срока',copied:'Скопировано',Online:'В сети',Offline:'Не в сети',Pending:'Ожидание применения',Unknown:'Неизвестно',copyLink:'Копировать ссылку',importCaesar:'Импорт в Clash Caesar'},
@@ -324,6 +241,9 @@
     }
     function setHidden(node,hidden){if(node)node.hidden=Boolean(hidden);}
     function applyTheme(theme){UPTheme.setMode(theme==='dark');}
+    Object.assign(messages.en,{wgSave:'Download .conf',wgScan:'Scan with WireGuard',wgHelp:'Scan with the WireGuard app or import the .conf file.',wgCopy:'Copy configuration'});
+    Object.assign(messages['zh-CN'],{wgSave:'下载 .conf',wgScan:'官方 WireGuard 扫码',wgHelp:'使用官方 WireGuard App 扫一扫或导入 .conf 文件',wgCopy:'复制配置'});
+    Object.assign(messages['zh-TW'],{wgSave:'下載 .conf',wgScan:'官方 WireGuard 掃碼',wgHelp:'使用官方 WireGuard App 掃描或匯入 .conf 檔案',wgCopy:'複製設定'});
     function applyLanguage(language){
       const lang=messages[language]?language:'en',text=messages[lang];
       activeLanguage=lang;
@@ -356,12 +276,34 @@
     function toggleSettings(){const open=!settingsMenu.classList.contains('open');settingsMenu.classList.toggle('open',open);settingsMenu.setAttribute('aria-hidden',String(!open));settingsButton.setAttribute('aria-expanded',String(open));}
     let toastTimer;
     function showCopied(){copyToast.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>copyToast.classList.remove('show'),1400);}
-    const copy=async value=>{try{await navigator.clipboard.writeText(value)}catch{const el=document.createElement('textarea');el.value=value;document.body.appendChild(el);el.select();document.execCommand('copy');el.remove();}showCopied();};
+    const copy=async value=>{try{await navigator.clipboard.writeText(value)}catch{const el=document.createElement('textarea');el.value=value;(document.querySelector('dialog[open]')||document.body).appendChild(el);el.select();document.execCommand('copy');el.remove();}showCopied();};
     function initQR(canvas,value,size=230){
       if(!canvas||!value||typeof QRious!=='function')return;
       new QRious({element:canvas,value,size,level:'M',background:getComputedStyle(root).getPropertyValue('--qr-paper').trim(),foreground:getComputedStyle(root).getPropertyValue('--qr-ink').trim()});
     }
 
+    const wgDialog=document.getElementById('wg-dialog');
+    for(const tools of document.querySelectorAll('.wg-tools[data-conf]')){
+      const {conf,name}=tools.dataset;
+      const download=()=>{
+        const link=document.createElement('a');
+        link.href=URL.createObjectURL(new Blob([conf],{type:'text/plain'}));
+        link.download='wg-'+(name.replace(/[^a-zA-Z0-9_-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,12)||'client')+'.conf';
+        link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1500);
+      };
+      tools.querySelector('.wg-save').onclick=download;
+      tools.querySelector('.wg-scan').onclick=()=>{
+        document.getElementById('wg-name').textContent=name;
+        document.getElementById('wg-config').textContent=conf;
+        document.getElementById('wg-copy').onclick=async event=>{
+          const btn=event.currentTarget,old=btn.textContent;await copy(conf);
+          btn.textContent=copyToastText.textContent;setTimeout(()=>btn.textContent=old,1300);
+        };
+        document.getElementById('wg-save').onclick=download;
+        new QRious({element:document.getElementById('wg-canvas'),value:conf,size:840,padding:56,level:'L',background:'white',foreground:'black'});
+        wgDialog.showModal();
+      };
+    }
     const subQR=document.querySelector('#sub-qr');
     const subURL=subQR?.dataset.url||'';
     initQR(subQR,subURL);
@@ -411,11 +353,6 @@
     function refreshLocalizedComponents(){
       updateResetCountdown();
       renderUsageChart();
-      renderMessages();
-      if(paymentUI&&paymentModal.open){
-        if(!paymentUI.stepSelect.hidden&&paymentCatalog)renderPaymentCatalog(paymentCatalog);
-        else if(currentPaymentOrder&&!paymentUI.stepPay.hidden)renderPaymentOrder(currentPaymentOrder,false);
-      }
     }
 
     function formatBytes(value){
@@ -430,26 +367,6 @@
       if(days>0)return `${days} ${t('durationDay')} ${hours} ${t('durationHour')} ${minutes} ${t('durationMinute')}`;
       if(hours>0)return `${hours} ${t('durationHour')} ${minutes} ${t('durationMinute')} ${remain} ${t('durationSecond')}`;
       return `${minutes} ${t('durationMinute')} ${remain} ${t('durationSecond')}`;
-    }
-    function formatFen(fen){
-      const value=Number(fen);
-      if(!Number.isSafeInteger(value))return '--';
-      const absolute=Math.abs(value);
-      return `${value<0?'-':''}¥${Math.floor(absolute/100).toLocaleString('en-US')}.${String(absolute%100).padStart(2,'0')}`;
-    }
-    function safeSupportURL(value){
-      if(typeof value!=='string')return '';
-      const trimmed=value.trim();
-      if(!trimmed||trimmed.length>2048||/[\u0000-\u001f\u007f]/.test(trimmed))return '';
-      if(/^https?:\/\/[^\s]+$/i.test(trimmed)||/^mailto:[^\s]+$/i.test(trimmed)||/^tg:\/\/[^\s]+$/i.test(trimmed))return trimmed;
-      return '';
-    }
-    function safeImageDataURL(value){
-      if(typeof value!=='string'||value.length>350000)return '';
-      const match=/^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(value);
-      if(!match)return '';
-      try{atob(match[1].replace(/\s+/g,''));}catch{return '';}
-      return value;
     }
 
     const resetCountdown=document.querySelector('#reset-countdown');
@@ -590,345 +507,6 @@
       panel.hidden=!shown;
     }
     configureQuickImports();
-
-    const support=portalData.support&&portalData.support.mode!=='disabled'?portalData.support:null;
-    const supportLink=document.querySelector('#support-link');
-    if(supportLink){
-      const safeLink=safeSupportURL(support?.linkURL);
-      if(safeLink){supportLink.href=safeLink;supportLink.hidden=false;}
-      else{supportLink.removeAttribute('href');supportLink.hidden=true;}
-    }
-    const supportQRBox=document.querySelector('#support-qr-box');
-    if(supportQRBox&&support){
-      let hasSupportQR=false;
-      const supportImage=document.querySelector('#support-qr-image');
-      const safeImage=safeImageDataURL(support.qrImageDataURL);
-      if(supportImage&&safeImage){supportImage.src=safeImage;supportImage.hidden=false;hasSupportQR=true;}
-      const supportCanvas=document.querySelector('#support-qr');
-      const supportCanvasWrap=document.querySelector('#support-qr-canvas-wrap');
-      if(supportCanvas&&supportCanvasWrap&&typeof support.qrText==='string'&&support.qrText.trim()){
-        supportCanvasWrap.hidden=false;
-        initQR(supportCanvas,support.qrText.trim(),220);
-        hasSupportQR=true;
-      }
-      supportQRBox.hidden=!hasSupportQR;
-    }
-
-    let supportMessages=Array.isArray(portalData.messages)?portalData.messages.slice(-50):[];
-    const messageList=document.querySelector('#message-list');
-    const messageForm=document.querySelector('#message-form');
-    const messageInput=document.querySelector('#message-input');
-    const messageSend=document.querySelector('#message-send');
-    const messageStatus=document.querySelector('#message-status');
-    function renderMessages(){
-      if(!messageList)return;
-      messageList.replaceChildren();
-      if(!supportMessages.length){
-        messageList.append(make('p','message-empty',t('noMessages')));
-        return;
-      }
-      for(const message of supportMessages){
-        const sender=message&&message.sender==='admin'?'admin':'customer';
-        const bubble=make('article',`message-bubble ${sender}`);
-        const meta=make('div','message-meta');
-        meta.append(make('strong','',sender==='admin'?t('supportSender'):t('youSender')));
-        const timestamp=message&&message.createdAt?new Date(message.createdAt):null;
-        const timeText=timestamp&&Number.isFinite(+timestamp)?timestamp.toLocaleString(activeLanguage):String(message?.createdAt||'');
-        meta.append(make('time','',timeText));
-        bubble.append(meta);
-        bubble.append(make('p','message-content',String(message?.content||'')));
-        messageList.append(bubble);
-      }
-      messageList.scrollTop=messageList.scrollHeight;
-    }
-    function renderMessageStatus(text,error=false){
-      if(!messageStatus)return;
-      messageStatus.textContent=text||'';
-      messageStatus.classList.toggle('is-error',error);
-    }
-    if(messageForm){
-      messageForm.addEventListener('submit',async event=>{
-        event.preventDefault();
-        renderMessageStatus('');
-        const content=(messageInput?.value||'').trim();
-        if(!content){renderMessageStatus(t('messageEmpty'),true);return;}
-        if([...content].length>500){renderMessageStatus(t('messageTooLong'),true);return;}
-        if(!safePlanBasePath){renderMessageStatus(t('messageSendFailed'),true);return;}
-        if(messageSend)messageSend.disabled=true;
-        try{
-          const response=await fetch(`${safePlanBasePath}/message`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content})});
-          let data=null;try{data=await response.json();}catch{}
-          if(!response.ok){
-            renderMessageStatus(response.status===429?t('messageRateLimited'):(data?.message||t('messageSendFailed')),true);
-            return;
-          }
-          if(data&&typeof data==='object'){
-            supportMessages.push(data);
-            supportMessages=supportMessages.slice(-50);
-            renderMessages();
-          }
-          if(messageInput)messageInput.value='';
-          renderMessageStatus(t('messageSent'));
-        }catch{
-          renderMessageStatus(t('messageSendFailed'),true);
-        }finally{
-          if(messageSend)messageSend.disabled=false;
-        }
-      });
-    }
-
-    async function requestJSON(url,options={}){
-      const response=await fetch(url,options);
-      let data=null;
-      try{data=await response.json();}catch{}
-      if(!response.ok){
-        const error=new Error(data?.message||`HTTP ${response.status}`);
-        error.status=response.status;
-        throw error;
-      }
-      return data;
-    }
-    function paymentStatusLabel(status){
-      const key=({pending:'statusPending',paid:'statusPaid',fulfilled:'statusFulfilled',expired:'statusExpired',cancelled:'statusCancelled',manual_review:'statusManualReview'})[status]||'Unknown';
-      return t(key);
-    }
-    function paymentActionLabel(sku){
-      switch(sku?.action){
-        case 'add_traffic':return `${t('actionAddTraffic')} ${Number(sku.addTrafficGB)||0} ${t('gbUnit')}`;
-        case 'extend_expiry':return `${t('actionExtendExpiry')} ${Number(sku.extendDays)||0} ${t('daysUnit')}`;
-        case 'extend_and_reset':return `${t('actionExtendAndReset')} ${Number(sku.extendDays)||0} ${t('daysUnit')}`;
-        default:return t('actionResetTraffic');
-      }
-    }
-    function formatDateTime(value){
-      if(!value)return '—';
-      const date=new Date(value);
-      return Number.isFinite(+date)?date.toLocaleString(activeLanguage):String(value);
-    }
-
-    const paymentModal=document.querySelector('#payment-modal');
-    const paymentUI=paymentModal?{
-      close:document.querySelector('#payment-close'),loading:document.querySelector('#payment-loading'),error:document.querySelector('#payment-error'),
-      stepSelect:document.querySelector('#payment-step-select'),stepPay:document.querySelector('#payment-step-pay'),stepSuccess:document.querySelector('#payment-step-success'),
-      notice:document.querySelector('#payment-notice'),skus:document.querySelector('#payment-skus'),channels:document.querySelector('#payment-channels'),
-      create:document.querySelector('#payment-create'),offlineSelect:document.querySelector('#payment-offline-select'),offline:document.querySelector('#payment-offline'),
-      qrImage:document.querySelector('#payment-qr-image'),qrCanvasWrap:document.querySelector('#payment-qr-canvas-wrap'),qrCanvas:document.querySelector('#payment-qr-canvas'),qrEmpty:document.querySelector('#payment-qr-empty'),
-      amount:document.querySelector('#payment-amount'),confirmCode:document.querySelector('#payment-confirm-code'),countdown:document.querySelector('#payment-countdown'),
-      orderNo:document.querySelector('#payment-order-no'),status:document.querySelector('#payment-status-message'),claimBox:document.querySelector('#payment-claim-box'),
-      claimNote:document.querySelector('#payment-claim-note'),claim:document.querySelector('#payment-claim'),newOrder:document.querySelector('#payment-new-order'),
-      successSummary:document.querySelector('#payment-success-summary'),historyList:document.querySelector('#payment-history-list')
-    }:null;
-    let paymentCatalog=null,currentPaymentOrder=null,paymentPollTimer=null,paymentCountdownTimer=null,paymentReloadTimer=null,paymentQRFor='';
-
-    function stopPaymentTimers(){
-      clearTimeout(paymentPollTimer);paymentPollTimer=null;
-      clearInterval(paymentCountdownTimer);paymentCountdownTimer=null;
-      clearTimeout(paymentReloadTimer);paymentReloadTimer=null;
-    }
-    function setPaymentView(view){
-      if(!paymentUI)return;
-      setHidden(paymentUI.loading,view!=='loading');
-      setHidden(paymentUI.stepSelect,view!=='select');
-      setHidden(paymentUI.stepPay,view!=='pay');
-      setHidden(paymentUI.stepSuccess,view!=='success');
-    }
-    function showPaymentError(message){
-      if(!paymentUI)return;
-      setHidden(paymentUI.error,!message);
-      paymentUI.error.textContent=message||'';
-    }
-    function closePaymentModal(){
-      if(!paymentModal)return;
-      if(typeof paymentModal.close==='function'&&paymentModal.open)paymentModal.close();
-      else paymentModal.removeAttribute('open');
-      stopPaymentTimers();
-    }
-    function renderPaymentHistory(orders){
-      if(!paymentUI)return;
-      paymentUI.historyList.replaceChildren();
-      if(!Array.isArray(orders)||!orders.length){
-        paymentUI.historyList.append(make('p','section-hint',t('noOrders')));
-        return;
-      }
-      for(const order of orders){
-        const row=make('div','payment-history-row');
-        const left=make('div','payment-history-copy');
-        left.append(make('strong','',order.skuName||order.orderNo||order.id));
-        left.append(make('small','',`${order.orderNo||order.id} · ${order.channel==='alipay'?t('alipay'):t('wechat')} · ${formatDateTime(order.createdAt)}`));
-        const right=make('div','payment-history-value');
-        right.append(make('strong','',formatFen(order.payableFen)));
-        right.append(make('span','payment-order-state',paymentStatusLabel(order.status)));
-        row.append(left,right);
-        paymentUI.historyList.append(row);
-      }
-    }
-    function renderPaymentCatalog(catalog){
-      if(!paymentUI||!catalog)return;
-      paymentCatalog=catalog;
-      if(!catalog.enabled){
-        setPaymentView('');
-        showPaymentError(t('paymentDisabled'));
-        return;
-      }
-      showPaymentError('');
-      paymentUI.notice.textContent=catalog.noticeText||'';
-      setHidden(paymentUI.notice,!catalog.noticeText);
-      setHidden(paymentUI.offlineSelect,catalog.listenerOnline===true);
-      paymentUI.skus.replaceChildren();
-      const skus=Array.isArray(catalog.skus)?catalog.skus:[];
-      skus.forEach((sku,index)=>{
-        const label=make('label','payment-choice');
-        const input=document.createElement('input');
-        input.type='radio';input.name='payment-sku';input.value=String(sku.id||'');input.checked=index===0;
-        const copyBox=make('span','payment-choice-copy');
-        copyBox.append(make('strong','',sku.name||sku.id));
-        copyBox.append(make('span','payment-choice-action',paymentActionLabel(sku)));
-        if(sku.description)copyBox.append(make('small','',sku.description));
-        copyBox.append(make('b','payment-choice-price',formatFen(sku.priceFen)));
-        label.append(input,copyBox);
-        paymentUI.skus.append(label);
-      });
-      if(!skus.length)paymentUI.skus.append(make('p','section-hint',t('paymentNoSKUs')));
-      paymentUI.channels.replaceChildren();
-      const channels=[];
-      if(catalog.channels?.alipay)channels.push(['alipay',t('alipay')]);
-      if(catalog.channels?.wechat)channels.push(['wechat',t('wechat')]);
-      channels.forEach(([value,labelText],index)=>{
-        const label=make('label','payment-channel-choice');
-        const input=document.createElement('input');
-        input.type='radio';input.name='payment-channel';input.value=value;input.checked=index===0;
-        label.append(input,make('span','',labelText));
-        paymentUI.channels.append(label);
-      });
-      if(!channels.length)paymentUI.channels.append(make('p','section-hint',t('paymentNoChannels')));
-      if(paymentUI.create)paymentUI.create.disabled=!skus.length||!channels.length;
-      renderPaymentHistory(catalog.orders||[]);
-      setPaymentView('select');
-      paymentQRFor='';
-    }
-    async function loadPaymentCatalog(){
-      if(!paymentUI)return;
-      stopPaymentTimers();
-      currentPaymentOrder=null;paymentCatalog=null;paymentQRFor='';
-      showPaymentError('');
-      setPaymentView('loading');
-      if(!safePlanBasePath){setPaymentView('');showPaymentError(t('paymentLoadFailed'));return;}
-      try{
-        const catalog=await requestJSON(`${safePlanBasePath}/payment/catalog`);
-        if(!paymentModal.open)return;
-        renderPaymentCatalog(catalog);
-      }catch(error){
-        if(!paymentModal.open)return;
-        setPaymentView('');
-        showPaymentError(error?.message||t('paymentLoadFailed'));
-      }
-    }
-    function updatePaymentCountdown(){
-      if(!paymentUI||!currentPaymentOrder)return;
-      const expires=new Date(currentPaymentOrder.expiresAt);
-      if(!Number.isFinite(+expires)){paymentUI.countdown.textContent='—';return;}
-      const remaining=+expires-Date.now();
-      paymentUI.countdown.textContent=remaining>0?`${t('expiresIn')} ${formatDuration(remaining/1000)}`:t('orderExpired');
-    }
-    function renderPaymentOrder(order,refreshQR=true){
-      if(!paymentUI||!order)return;
-      paymentUI.amount.textContent=formatFen(order.payableFen);
-      paymentUI.confirmCode.textContent=order.confirmCode||'';
-      paymentUI.orderNo.textContent=order.orderNo||order.id||'';
-      if(refreshQR&&paymentQRFor!==order.id){
-        paymentQRFor=order.id||'';
-        paymentUI.qrImage.hidden=true;paymentUI.qrImage.removeAttribute('src');
-        paymentUI.qrCanvasWrap.hidden=true;
-        paymentUI.qrEmpty.hidden=true;
-        const safeImage=safeImageDataURL(order.qrImage);
-        if(safeImage){paymentUI.qrImage.src=safeImage;paymentUI.qrImage.hidden=false;}
-        else if(typeof order.qrContent==='string'&&order.qrContent.trim()){
-          paymentUI.qrCanvasWrap.hidden=false;
-          initQR(paymentUI.qrCanvas,order.qrContent.trim(),230);
-        }else{
-          paymentUI.qrEmpty.hidden=false;
-        }
-      }
-      setHidden(paymentUI.offline,paymentCatalog?.listenerOnline===true);
-      const canClaim=paymentCatalog?.allowManualClaim===true&&(order.status==='pending'||order.status==='expired');
-      setHidden(paymentUI.claimBox,!canClaim);
-      if(paymentUI.status){
-        const statusText=order.status==='manual_review'?t('paymentClaimSubmitted'):order.status==='paid'?t('paymentProcessing'):order.status==='expired'?t('orderExpired'):order.status==='pending'?t('paymentWaiting'):'';
-        paymentUI.status.textContent=statusText;
-      }
-      updatePaymentCountdown();
-    }
-    function pollPaymentOrder(orderID){
-      paymentPollTimer=setTimeout(async()=>{
-        if(!paymentModal.open||!currentPaymentOrder||currentPaymentOrder.id!==orderID)return;
-        try{
-          const fresh=await requestJSON(`${safePlanBasePath}/payment/orders/${encodeURIComponent(orderID)}`);
-          if(!paymentModal.open||!currentPaymentOrder||currentPaymentOrder.id!==orderID)return;
-          currentPaymentOrder=fresh;
-          if(fresh.status==='fulfilled'){showPaymentSuccess(fresh);return;}
-          renderPaymentOrder(fresh,false);
-        }catch{}
-        if(paymentModal.open&&currentPaymentOrder&&currentPaymentOrder.id===orderID&&currentPaymentOrder.status!=='fulfilled')pollPaymentOrder(orderID);
-      },3000);
-    }
-    function startPaymentOrder(order){
-      currentPaymentOrder=order;
-      stopPaymentTimers();
-      showPaymentError('');
-      setPaymentView('pay');
-      renderPaymentOrder(order,true);
-      paymentCountdownTimer=setInterval(updatePaymentCountdown,1000);
-      if(order.status!=='fulfilled')pollPaymentOrder(order.id);
-    }
-    function showPaymentSuccess(order){
-      stopPaymentTimers();
-      currentPaymentOrder=order;
-      setPaymentView('success');
-      if(paymentUI.successSummary)paymentUI.successSummary.textContent=order.fulfillmentSummary||t('paymentSuccessDefault');
-      paymentReloadTimer=setTimeout(()=>location.reload(),2200);
-    }
-    if(paymentUI){
-      document.querySelector('#payment-open')?.addEventListener('click',()=>{
-        if(typeof paymentModal.showModal==='function'){if(!paymentModal.open)paymentModal.showModal();}
-        else paymentModal.setAttribute('open','');
-        loadPaymentCatalog();
-      });
-      paymentUI.close?.addEventListener('click',closePaymentModal);
-      paymentModal.addEventListener('close',stopPaymentTimers);
-      paymentModal.addEventListener('cancel',stopPaymentTimers);
-      paymentModal.addEventListener('click',event=>{if(event.target===paymentModal)closePaymentModal();});
-      paymentUI.create?.addEventListener('click',async()=>{
-        const sku=paymentUI.skus.querySelector('input[name="payment-sku"]:checked');
-        const channel=paymentUI.channels.querySelector('input[name="payment-channel"]:checked');
-        if(!sku||!channel){showPaymentError(t('paymentChooseRequired'));return;}
-        paymentUI.create.disabled=true;showPaymentError('');
-        try{
-          const order=await requestJSON(`${safePlanBasePath}/payment/orders`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({skuId:sku.value,channel:channel.value})});
-          startPaymentOrder(order);
-        }catch(error){
-          showPaymentError(error?.message||t('paymentCreateFailed'));
-        }finally{
-          paymentUI.create.disabled=false;
-        }
-      });
-      paymentUI.claim?.addEventListener('click',async()=>{
-        if(!currentPaymentOrder)return;
-        paymentUI.claim.disabled=true;showPaymentError('');
-        try{
-          const order=await requestJSON(`${safePlanBasePath}/payment/orders/${encodeURIComponent(currentPaymentOrder.id)}/claim`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:(paymentUI.claimNote?.value||'').trim()})});
-          currentPaymentOrder=order;
-          if(paymentUI.claimNote)paymentUI.claimNote.value='';
-          renderPaymentOrder(order,false);
-        }catch(error){
-          showPaymentError(error?.message||t('paymentClaimFailed'));
-        }finally{
-          paymentUI.claim.disabled=false;
-        }
-      });
-      paymentUI.newOrder?.addEventListener('click',()=>{
-        stopPaymentTimers();currentPaymentOrder=null;loadPaymentCatalog();
-      });
-    }
 
     UPTheme.sync();
     applyLanguage(activeLanguage);

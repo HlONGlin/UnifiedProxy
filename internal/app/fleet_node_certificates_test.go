@@ -404,7 +404,6 @@ func TestFleetNodeCloudflareCredentialsAreEncryptedBeforeControllerStorage(t *te
 	}
 	for label, data := range map[string][]byte{
 		"fleet state": func() []byte { b, _ := os.ReadFile(filepath.Join(a.fleet.dataDir, "fleet.json")); return b }(),
-		"backup":      func() []byte { b, _ := a.fleet.store.Backup(); return b }(),
 	} {
 		if bytes.Contains(data, plaintext) || bytes.Contains(data, []byte("browser-secret-token")) || bytes.Contains(data, []byte("cloudflareToken")) {
 			t.Fatalf("controller %s contains plaintext Cloudflare credentials", label)

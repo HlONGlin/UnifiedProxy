@@ -1,7 +1,7 @@
 (() => {
   const isRemote = Boolean(document.documentElement.dataset.nodeId);
   const pending = [];
-  let base = '', publication = null, busy = false, review = null, draftVersion = 0;
+  let base = '', publication = null, busy = false, busyStage = '', review = null, draftVersion = 0;
   const pill = $('#commit-pill');
   const notice = $('#commit-status');
   const controls = Array.from(pill.querySelectorAll('button'));
@@ -44,8 +44,9 @@
     document.body.classList.toggle('has-draft', dirty);
     pill.setAttribute('aria-busy', String(busy));
     const count = pending.length + Number(Boolean(mihomo()?.current()));
-    notice.textContent = publication ? upT('draft.sent') : upT('draft.count', {n:count});
-    if (base && !publication && base !== app.state?.draftRevision) notice.textContent = upT('draft.stale');
+    if (busy && busyStage) notice.textContent = busyStage;
+    else notice.textContent = publication ? upT('draft.sent') : upT('draft.count', {n:count});
+    if (base && !busy && !publication && base !== app.state?.draftRevision) notice.textContent = upT('draft.stale');
     for (const button of controls) button.disabled = busy || !base;
     const applyButton = $('#draft-apply');
     const applyKey = publication ? 'draft.retry' : isRemote ? 'draft.publish' : 'draft.apply';
@@ -116,8 +117,9 @@
     return api('/api/config-draft?action=' + action, {method:'POST', body:JSON.stringify(data)});
   }
 
-  function setBusy(value) {
+  function setBusy(value, stage = '') {
     busy = value;
+    busyStage = value ? stage : '';
     mihomo()?.syncButtons();
     update();
   }
@@ -145,16 +147,18 @@
 
   async function apply() {
     if (busy || !base || !isDirty() || (!publication && !canEdit())) return;
-    setBusy(true);
+    const zh = (window.upGetLang?.() || 'zh-CN').startsWith('zh');
+    setBusy(true, isRemote ? (zh ? '正在下发配置…' : 'Publishing configuration…') : (zh ? '正在应用配置…' : 'Applying configuration…'));
     try {
       const data = publication ? {base: publication.revision, retryRevision: publication.desiredRevision} : payload();
-      if (isRemote && !publication) review = await request('preview', data);
+      review = null;
       const result = await request('apply', data);
       if (result.fleetTask && result.online) {
         publication = result;
-        update();
+        setBusy(true, zh ? '等待节点热重载生效…' : 'Waiting for node reload…');
         await waitForNodeTask(result.fleetTask);
       }
+      setBusy(true, zh ? '正在同步最新状态…' : 'Refreshing state…');
       await refresh({fresh:true});
       clear();
       (document.querySelector('.canvas-header button:not([disabled])') || $('#nav [aria-current]'))?.focus({preventScroll:true});
@@ -165,11 +169,11 @@
     } finally { setBusy(false); }
   }
 
-  function drawer(id, title) {
+  function drawer(id, title, wide = false) {
     const backdrop = document.createElement('div');
     backdrop.id = id;
     backdrop.className = 'modal-backdrop';
-    backdrop.innerHTML = `<section class="modal-panel"><header class="modal-titlebar"><span data-i18n="${title}"></span><button type="button" class="modal-close" data-i18n-title="common.close">${SF('close')}</button></header><div class="modal-content inspector-body"></div></section>`;
+    backdrop.innerHTML = `<section class="modal-panel${wide ? ' drawer-wide' : ''}"><header class="modal-titlebar"><span data-i18n="${title}"></span><button type="button" class="modal-close" data-i18n-title="common.close">${SF('close')}</button></header><div class="modal-content inspector-body"></div></section>`;
     backdrop.firstElementChild.querySelector('.modal-close').onclick = () => { closeModal(backdrop); backdrop.remove(); };
     backdrop.onclick = event => { if (event.target === backdrop) backdrop.querySelector('.modal-close').click(); };
     document.body.append(backdrop);
@@ -231,7 +235,7 @@
   }
 
   async function diff() {
-    const panel = drawer('draft-diff-drawer', 'draft.diff');
+    const panel = drawer('draft-diff-drawer', 'draft.diff', true);
     message(panel.body, upT('shell.loading'));
     panel.open();
     try {
@@ -243,7 +247,7 @@
   }
 
   function yaml() {
-    const panel = drawer('yaml-route-drawer', 'hub.yamlRoute');
+    const panel = drawer('yaml-route-drawer', 'hub.yamlRoute', true);
     const tabs = document.createElement('div');
     panel.body.before(tabs);
     const yamlPage = document.createElement('div');

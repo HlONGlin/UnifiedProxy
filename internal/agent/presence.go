@@ -6,8 +6,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/hlonglin/unifiedproxy/internal/fleet"
@@ -77,7 +75,7 @@ func (a *Agent) discoverAddresses(ctx context.Context, discover func(context.Con
 	}
 }
 
-func (a *Agent) heartbeatLoop(ctx context.Context, interval time.Duration) {
+func (a *Agent) heartbeatLoop(ctx context.Context, interval time.Duration, stop context.CancelFunc) {
 	// A separate client and replay guard avoid racing with poll/config refresh.
 	client := &Client{HTTP: a.Client.HTTP}
 	ticker := time.NewTicker(interval)
@@ -86,9 +84,6 @@ func (a *Agent) heartbeatLoop(ctx context.Context, interval time.Duration) {
 	for ctx.Err() == nil {
 		cfg, err := LoadConfig(a.Dir)
 		if err != nil {
-			return
-		}
-		if _, err := os.Stat(filepath.Join(a.Dir, "break-glass")); err == nil {
 			return
 		}
 		client.Config = cfg
@@ -102,7 +97,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context, interval time.Duration) {
 		}
 		cancel()
 		if errors.Is(err, ErrAccessRevoked) {
-			a.wipeRevokedAccess()
+			stop()
 			return
 		}
 		if err != nil && ctx.Err() == nil {
